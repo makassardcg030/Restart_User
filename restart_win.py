@@ -10,7 +10,7 @@ from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
 
 # ============================================================
-# KONFIGURASI KITA
+# KONFIGURASI KITA (100% IDENTIK DENGAN SISTEM ASLI)
 # ============================================================
 
 DB_DEFAULTS = {
@@ -34,31 +34,38 @@ SOCKET_TIMEOUT = 2
 CONFIRM_BEFORE_SEND = False
 
 # ============================================================
-# DESIGN SYSTEM (Windows 11 Fluent Dark Slate)
+# MODERN FLUENT DESIGN TOKENS (OBSIDIAN & GLASS SLATE)
 # ============================================================
-BG = "#0B111A"
-SURFACE = "#131C2B"
-CARD_BG = "#1B283C"
-CARD_HOVER = "#243550"
-BORDER = "#2B3F5E"
-WHITE = "#F3F7FC"
-MUTED = "#94A8C0"
-BLUE = "#2B88D8"
-BLUE_HOVER = "#206FB3"
-GREEN = "#10A37F"
-GREEN_HOVER = "#0D8768"
-ORANGE = "#E67E22"
-ORANGE_HOVER = "#C96A17"
-RED = "#E04F5F"
-RED_HOVER = "#C43B4B"
-WARN_BG = "#33290A"
-WARN_BORDER = "#F5C542"
-WARN_FG = "#FFE58F"
+BG_ROOT = "#090D14"         # Deep obsidian canvas
+BG_SURFACE = "#111824"      # Elevated panel
+BG_SURFACE_2 = "#162030"    # Nested container / input
+BG_TILE = "#182234"         # Zone card normal
+BG_TILE_HOVER = "#213049"   # Zone card hover
+BG_TILE_PRESS = "#2A3E5E"   # Zone card click
+BORDER_SUBTLE = "#223047"   # Hairline border
+BORDER_ACTIVE = "#3B557E"
+
+TEXT_PRIMARY = "#F4F7FB"
+TEXT_SECONDARY = "#8FA3BF"
+TEXT_MUTED = "#5D7290"
+
+ACCENT_BLUE = "#3B82F6"
+ACCENT_BLUE_DARK = "#1D3557"
+ACCENT_EMERALD = "#10B981"
+ACCENT_EMERALD_DARK = "#12382E"
+ACCENT_AMBER = "#F59E0B"
+ACCENT_AMBER_DARK = "#3B2B12"
+ACCENT_ROSE = "#EF4444"
+ACCENT_ROSE_DARK = "#3B181E"
+
+WARN_BG = "#261E0B"
+WARN_BORDER = "#D97706"
+WARN_TEXT = "#FCD34D"
 
 SECTIONS = [
-    ("RESTART", "STANDARD", lambda z: "RUN_MACRO", lambda z: "Zona " + z, BLUE, BLUE_HOVER),
-    ("DCP", "P_MAP", lambda z: "RESTART_DCP_" + z, lambda z: "DCP " + z, GREEN, GREEN_HOVER),
-    ("REOPEN DPD", "REOPEN", lambda z: "RESTART_PROGRAM", lambda z: "Zona " + z, ORANGE, ORANGE_HOVER),
+    ("RESTART", "STANDARD", lambda z: "RUN_MACRO", lambda z: z, "ZONA", ACCENT_BLUE, ACCENT_BLUE_DARK),
+    ("DCP", "P_MAP", lambda z: "RESTART_DCP_" + z, lambda z: z, "DCP", ACCENT_EMERALD, ACCENT_EMERALD_DARK),
+    ("REOPEN DPD", "REOPEN", lambda z: "RESTART_PROGRAM", lambda z: z, "REOPEN", ACCENT_AMBER, ACCENT_AMBER_DARK),
 ]
 
 
@@ -77,7 +84,7 @@ def get_resource_path(relative_path):
 
 
 # ============================================================
-# FUNGSI DATABASE & FORMAT DATA
+# FUNGSI DATABASE & FORMAT DATA (TIDAK DIUBAH)
 # ============================================================
 
 def zona_sort_key(z):
@@ -118,7 +125,7 @@ def fetch_zones_from_db(cfg):
 
 
 # ============================================================
-# SOCKET CLIENT
+# SOCKET CLIENT (TIDAK DIUBAH)
 # ============================================================
 
 def send_command(ip, command):
@@ -142,6 +149,86 @@ def send_command(ip, command):
 
 
 # ============================================================
+# CUSTOM CANVAS VECTOR HELPERS (ROUNDED UI UNTUK TKINTER)
+# ============================================================
+
+def draw_rounded_rect(canvas, x1, y1, x2, y2, r, **kwargs):
+    """Menggambar persegi panjang sudut membulat halus pada Canvas Tkinter."""
+    r = max(0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
+    points = [
+        x1 + r, y1,
+        x2 - r, y1,
+        x2, y1,
+        x2, y1 + r,
+        x2, y2 - r,
+        x2, y2,
+        x2 - r, y2,
+        x1 + r, y2,
+        x1, y2,
+        x1, y2 - r,
+        x1, y1 + r,
+        x1, y1,
+    ]
+    return canvas.create_polygon(points, smooth=True, **kwargs)
+
+
+class PillButton(tk.Canvas):
+    """Tombol modern sudut membulat dengan efek hover & klik halus."""
+    def __init__(self, parent, text, bg_color, hover_color, fg_color=TEXT_PRIMARY,
+                 border_color=None, width=92, height=30, radius=8, font_size=8, command=None):
+        parent_bg = parent.cget("bg")
+        super().__init__(
+            parent, width=width, height=height, bg=parent_bg,
+            highlightthickness=0, bd=0, cursor="hand2"
+        )
+        self.text = text
+        self.bg_color = bg_color
+        self.hover_color = hover_color
+        self.fg_color = fg_color
+        self.border_color = border_color or bg_color
+        self.radius = radius
+        self.font_size = font_size
+        self.command = command
+        self._hovered = False
+
+        self.bind("<Configure>", lambda e: self._redraw())
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonRelease-1>", self._on_click)
+        self._redraw()
+
+    def set_colors(self, bg_color, hover_color, fg_color=TEXT_PRIMARY, border_color=None):
+        self.bg_color = bg_color
+        self.hover_color = hover_color
+        self.fg_color = fg_color
+        self.border_color = border_color or bg_color
+        self._redraw()
+
+    def _redraw(self):
+        self.delete("all")
+        w = max(10, self.winfo_width())
+        h = max(10, self.winfo_height())
+        fill = self.hover_color if self._hovered else self.bg_color
+        draw_rounded_rect(self, 1, 1, w - 1, h - 1, self.radius, fill=fill, outline=self.border_color, width=1)
+        self.create_text(
+            w / 2, h / 2, text=self.text, fill=self.fg_color,
+            font=("Segoe UI", self.font_size, "bold")
+        )
+
+    def _on_enter(self, _):
+        self._hovered = True
+        self._redraw()
+
+    def _on_leave(self, _):
+        self._hovered = False
+        self._redraw()
+
+    def _on_click(self, _):
+        if callable(self.command):
+            self.command()
+
+
+# ============================================================
 # APLIKASI WINDOWS (TKINTER)
 # ============================================================
 
@@ -150,8 +237,8 @@ class RestartWinApp:
         self.root = root
         self.root.title("Restart DPD & DCP Control Center")
         self.root.geometry("640x700")
-        self.root.minsize(480, 480)
-        self.root.configure(bg=BG)
+        self.root.minsize(460, 480)
+        self.root.configure(bg=BG_ROOT)
 
         self.set_window_icon(self.root)
 
@@ -188,152 +275,175 @@ class RestartWinApp:
     def setup_styles(self):
         style = ttk.Style()
         style.theme_use("clam")
-        style.configure("TCombobox", fieldbackground=CARD_BG, background=BLUE, foreground=WHITE)
+        style.configure("TCombobox", fieldbackground=BG_SURFACE_2, background=ACCENT_BLUE, foreground=TEXT_PRIMARY)
 
     # --------------------------------------------------------
-    # KOMPONEN UI
+    # BANGUN ANTARMUKA MODERN
     # --------------------------------------------------------
-
-    def make_button(self, parent, text, bg, hover, command, padx=12, pady=6, font_size=8):
-        btn = tk.Button(
-            parent, text=text, font=("Segoe UI", font_size, "bold"),
-            bg=bg, fg=WHITE, activebackground=hover, activeforeground=WHITE,
-            bd=0, relief="flat", padx=padx, pady=pady, cursor="hand2",
-            takefocus=0, command=command
-        )
-        btn.bind("<Enter>", lambda e: btn.config(bg=hover))
-        btn.bind("<Leave>", lambda e: btn.config(bg=bg))
-        return btn
 
     def build_ui(self):
-        # 1. HEADER RINGKAS (MODERN BAR)
-        header = tk.Frame(self.root, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
-        header.pack(fill="x", padx=10, pady=(10, 4))
+        # 1. TOP COMMAND HEADER
+        top_bar = tk.Frame(self.root, bg=BG_ROOT)
+        top_bar.pack(fill="x", padx=12, pady=(10, 4))
 
-        tk.Frame(header, bg=BLUE, width=4).pack(side="left", fill="y")
-        h_inner = tk.Frame(header, bg=SURFACE, padx=10, pady=7)
-        h_inner.pack(side="left", fill="both", expand=True)
+        brand_wrap = tk.Frame(top_bar, bg=BG_ROOT)
+        brand_wrap.pack(side="left")
 
-        title_box = tk.Frame(h_inner, bg=SURFACE)
-        title_box.pack(side="left")
+        # Ikon aksen kecil di kiri judul
+        icon_badge = tk.Canvas(brand_wrap, width=28, height=28, bg=BG_ROOT, highlightthickness=0)
+        icon_badge.pack(side="left", padx=(0, 8))
+        draw_rounded_rect(icon_badge, 1, 1, 27, 27, 7, fill=ACCENT_BLUE_DARK, outline=ACCENT_BLUE, width=1)
+        icon_badge.create_text(14, 14, text="\u27f3", fill=ACCENT_BLUE, font=("Segoe UI", 12, "bold"))
+
+        title_stack = tk.Frame(brand_wrap, bg=BG_ROOT)
+        title_stack.pack(side="left")
         tk.Label(
-            title_box, text="RESTART DPD & DCP", font=("Segoe UI", 13, "bold"),
-            bg=SURFACE, fg=WHITE, anchor="w"
+            title_stack, text="RESTART CONTROL", font=("Segoe UI", 12, "bold"),
+            bg=BG_ROOT, fg=TEXT_PRIMARY, anchor="w"
+        ).pack(anchor="w")
+        tk.Label(
+            title_stack, text="DPD & DCP Operations Console", font=("Segoe UI", 7),
+            bg=BG_ROOT, fg=TEXT_SECONDARY, anchor="w"
         ).pack(anchor="w")
 
-        self.conn_badge = tk.Label(
-            h_inner, text="READY", font=("Segoe UI", 8, "bold"),
-            bg=CARD_BG, fg=GREEN, padx=8, pady=3
+        # Kanan Header: Status Pill + Setting + Refresh
+        right_tools = tk.Frame(top_bar, bg=BG_ROOT)
+        right_tools.pack(side="right")
+
+        self.conn_pill = tk.Label(
+            right_tools, text="\u25cf READY", font=("Segoe UI", 7, "bold"),
+            bg=BG_SURFACE_2, fg=ACCENT_EMERALD, padx=9, pady=4
         )
-        self.conn_badge.pack(side="left", padx=(10, 0))
+        self.conn_pill.pack(side="left", padx=(0, 6))
 
-        self.make_button(h_inner, "REFRESH", BLUE, BLUE_HOVER, self.load_zones, padx=12, pady=5).pack(side="right", padx=(6, 0))
-        self.make_button(h_inner, "SETTING", CARD_BG, CARD_HOVER, self.open_settings, padx=12, pady=5).pack(side="right")
+        PillButton(
+            right_tools, text="\u2699 Setting", bg_color=BG_SURFACE_2, hover_color=BG_TILE_HOVER,
+            fg_color=TEXT_PRIMARY, border_color=BORDER_SUBTLE, width=78, height=28, radius=7,
+            command=self.open_settings
+        ).pack(side="left", padx=(0, 5))
 
-        # 2. QUICK COMMAND COMPACT
-        quick_card = tk.Frame(self.root, bg=SURFACE, padx=10, pady=8, highlightbackground=BORDER, highlightthickness=1)
-        quick_card.pack(fill="x", padx=10, pady=4)
+        PillButton(
+            right_tools, text="\u21bb Refresh", bg_color=ACCENT_BLUE, hover_color="#2563EB",
+            fg_color=TEXT_PRIMARY, border_color=ACCENT_BLUE, width=80, height=28, radius=7,
+            command=self.load_zones
+        ).pack(side="left")
 
-        q_row = tk.Frame(quick_card, bg=SURFACE)
-        q_row.pack(fill="x")
+        # 2. SPOTLIGHT QUICK COMMAND BAR + INLINE LEGEND
+        cmd_shell = tk.Frame(
+            self.root, bg=BG_SURFACE, padx=10, pady=8,
+            highlightbackground=BORDER_SUBTLE, highlightthickness=1
+        )
+        cmd_shell.pack(fill="x", padx=12, pady=4)
+
+        cmd_top = tk.Frame(cmd_shell, bg=BG_SURFACE)
+        cmd_top.pack(fill="x")
 
         tk.Label(
-            q_row, text="QUICK CMD", font=("Segoe UI", 8, "bold"),
-            bg=SURFACE, fg=MUTED
-        ).pack(side="left", padx=(0, 8))
+            cmd_top, text="\u26a1", font=("Segoe UI", 11),
+            bg=BG_SURFACE, fg=ACCENT_AMBER
+        ).pack(side="left", padx=(0, 6))
 
         self.quick_var = tk.StringVar()
         self.quick_entry = tk.Entry(
-            q_row, textvariable=self.quick_var, font=("Consolas", 12, "bold"),
-            bg=CARD_BG, fg=WHITE, insertbackground=WHITE, bd=0, relief="flat",
-            highlightthickness=1, highlightbackground=BORDER, highlightcolor=GREEN
+            cmd_top, textvariable=self.quick_var, font=("Consolas", 12, "bold"),
+            bg=BG_SURFACE_2, fg=TEXT_PRIMARY, insertbackground=ACCENT_EMERALD,
+            bd=0, relief="flat", highlightthickness=1,
+            highlightbackground=BORDER_SUBTLE, highlightcolor=ACCENT_BLUE
         )
         self.quick_entry.pack(side="left", fill="x", expand=True, ipady=4)
         self.quick_entry.bind("<Return>", lambda e: self.process_quick_input())
         self.quick_entry.bind("<KP_Enter>", lambda e: self.process_quick_input())
 
-        tk.Label(
-            q_row, text="ENTER \u21b5", font=("Consolas", 8, "bold"),
-            bg=BORDER, fg=WHITE, padx=8, pady=6
-        ).pack(side="left", padx=(6, 0))
-
-        legend = tk.Frame(quick_card, bg=SURFACE)
-        legend.pack(fill="x", pady=(6, 0))
-        for text, color in (
-            ("1 / zona 1 = RESTART", BLUE),
-            ("C1 / czona 1 = REOPEN", ORANGE),
-            ("P1 / pzona 1 = DCP", GREEN),
+        # Shortcut Chips tepat di sebelah kanan input (hemat ruang vertikal)
+        chips_wrap = tk.Frame(cmd_top, bg=BG_SURFACE)
+        chips_wrap.pack(side="left", padx=(6, 0))
+        for code, desc, fg_c, bg_c in (
+            ("1", "Restart", ACCENT_BLUE, ACCENT_BLUE_DARK),
+            ("C1", "Reopen", ACCENT_AMBER, ACCENT_AMBER_DARK),
+            ("P1", "DCP", ACCENT_EMERALD, ACCENT_EMERALD_DARK),
         ):
-            tk.Label(
-                legend, text=text, font=("Segoe UI", 7, "bold"),
-                bg=color, fg=WHITE, padx=7, pady=2
-            ).pack(side="left", padx=(0, 5))
+            chip = tk.Frame(chips_wrap, bg=bg_c, padx=6, pady=3)
+            chip.pack(side="left", padx=(3, 0))
+            tk.Label(chip, text=code, font=("Consolas", 8, "bold"), bg=bg_c, fg=fg_c).pack(side="left")
+            tk.Label(chip, text=" " + desc, font=("Segoe UI", 7), bg=bg_c, fg=TEXT_PRIMARY).pack(side="left")
 
-        # 3. PERINGATAN RINGKAS
-        warn = tk.Frame(self.root, bg=WARN_BG, highlightbackground=WARN_BORDER, highlightthickness=1)
-        warn.pack(fill="x", padx=10, pady=4)
-        tk.Frame(warn, bg=WARN_BORDER, width=4).pack(side="left", fill="y")
-        warn_lbl = tk.Label(
-            warn,
-            text="\u26a0 JIKA GAGAL: sedang Restart, jangan restart lagi atau ketik C1 (cukup sekali).",
-            font=("Segoe UI", 8, "bold"), bg=WARN_BG, fg=WARN_FG,
-            justify="left", anchor="w", wraplength=540, padx=8, pady=4
+        # 3. COMPACT WARNING BANNER
+        warn_bar = tk.Frame(
+            self.root, bg=WARN_BG, padx=8, pady=4,
+            highlightbackground=WARN_BORDER, highlightthickness=1
         )
-        warn_lbl.pack(side="left", fill="x", expand=True)
-        warn.bind("<Configure>", lambda e: warn_lbl.config(wraplength=max(200, e.width - 36)))
+        warn_bar.pack(fill="x", padx=12, pady=3)
+        warn_lbl = tk.Label(
+            warn_bar,
+            text="\u26a0 JIKA GAGAL: Sedang proses Restart. Jangan klik ulang atau ketik C1 (cukup 1x).",
+            font=("Segoe UI", 8, "bold"), bg=WARN_BG, fg=WARN_TEXT,
+            anchor="w", justify="left"
+        )
+        warn_lbl.pack(fill="x")
+        warn_bar.bind("<Configure>", lambda e: warn_lbl.config(wraplength=max(220, e.width - 20)))
 
-        # 4. TAB NAVIGASI
-        tab_frame = tk.Frame(self.root, bg=BG)
-        tab_frame.pack(fill="x", padx=10, pady=(4, 2))
+        # 4. SEGMENTED PILL TAB SWITCHER
+        seg_outer = tk.Frame(
+            self.root, bg=BG_SURFACE, padx=4, pady=4,
+            highlightbackground=BORDER_SUBTLE, highlightthickness=1
+        )
+        seg_outer.pack(fill="x", padx=12, pady=(4, 2))
 
         self.tab_buttons = []
         for idx, sec in enumerate(SECTIONS):
+            seg_outer.columnconfigure(idx, weight=1, uniform="seg_tab")
+            is_active = (idx == 0)
             btn = tk.Button(
-                tab_frame, text=sec[0], font=("Segoe UI", 9, "bold"),
-                bg=sec[4] if idx == 0 else SURFACE,
-                fg=WHITE if idx == 0 else MUTED,
-                activebackground=sec[4], activeforeground=WHITE,
-                bd=0, relief="flat", pady=7, cursor="hand2", takefocus=0,
+                seg_outer, text=sec[0], font=("Segoe UI", 9, "bold"),
+                bg=sec[5] if is_active else BG_SURFACE,
+                fg=TEXT_PRIMARY if is_active else TEXT_SECONDARY,
+                activebackground=sec[5], activeforeground=TEXT_PRIMARY,
+                bd=0, relief="flat", pady=5, cursor="hand2", takefocus=0,
                 command=lambda i=idx: self.select_tab(i)
             )
-            btn.pack(side="left", fill="x", expand=True, padx=(0 if idx == 0 else 4, 0))
-            btn.bind("<Enter>", lambda e, i=idx, b=btn: b.config(bg=CARD_HOVER) if i != self.current_tab else None)
-            btn.bind("<Leave>", lambda e, i=idx, b=btn: b.config(bg=SURFACE) if i != self.current_tab else None)
+            btn.grid(row=0, column=idx, sticky="ew", padx=2)
+            btn.bind("<Enter>", lambda e, i=idx, b=btn: b.config(bg=BG_TILE_HOVER) if i != self.current_tab else None)
+            btn.bind("<Leave>", lambda e, i=idx, b=btn: b.config(bg=BG_SURFACE) if i != self.current_tab else None)
             self.tab_buttons.append(btn)
 
-        # 5. STATUS BAR BAWAH
-        activity = tk.Frame(self.root, bg=SURFACE, padx=10, pady=6, highlightbackground=BORDER, highlightthickness=1)
-        activity.pack(side="bottom", fill="x", padx=10, pady=(4, 10))
+        # 5. BOTTOM TELEMETRY / STATUS BAR
+        status_bar = tk.Frame(
+            self.root, bg=BG_SURFACE, padx=10, pady=5,
+            highlightbackground=BORDER_SUBTLE, highlightthickness=1
+        )
+        status_bar.pack(side="bottom", fill="x", padx=12, pady=(3, 10))
 
         self.status_label = tk.Label(
-            activity, text="Menunggu data zona...", font=("Consolas", 8),
-            bg=SURFACE, fg=WHITE, anchor="w"
+            status_bar, text="Menunggu data zona...", font=("Consolas", 8),
+            bg=BG_SURFACE, fg=TEXT_PRIMARY, anchor="w"
         )
         self.status_label.pack(side="left", fill="x", expand=True)
 
-        self.conn_label = tk.Label(
-            activity, text="READY", font=("Segoe UI", 8, "bold"),
-            bg=SURFACE, fg=GREEN
+        self.count_label = tk.Label(
+            status_bar, text="0 ZONA", font=("Segoe UI", 7, "bold"),
+            bg=BG_SURFACE_2, fg=TEXT_SECONDARY, padx=7, pady=1
         )
-        self.conn_label.pack(side="right", padx=(8, 0))
+        self.count_label.pack(side="right", padx=(6, 0))
 
-        # 6. AREA KONTEN (NO-SCROLL FIT GRID)
-        self.grid_container = tk.Frame(self.root, bg=BG)
-        self.grid_container.pack(fill="both", expand=True, padx=10, pady=4)
-        self.grid_container.bind("<Configure>", self._on_grid_resize)
+        # 6. MAIN ZONE GRID CANVAS (100% FIT DALAM 1 LAYAR, TANPA SCROLL)
+        self.grid_canvas = tk.Canvas(
+            self.root, bg=BG_ROOT, highlightthickness=0, bd=0
+        )
+        self.grid_canvas.pack(fill="both", expand=True, padx=10, pady=3)
+        self.grid_canvas.bind("<Configure>", self._on_grid_resize)
 
-        # 7. FOKUS OTOMATIS KE QUICK COMMAND
+        # 7. AUTO-FOCUS KE QUICK COMMAND (FITUR ASLI DIPERTAHANKAN)
         self.root.bind("<FocusIn>", self._on_root_focus)
         self.root.bind_all("<ButtonRelease-1>", self._on_any_click, add="+")
         self.root.after(100, self.focus_quick)
 
-    def _on_grid_resize(self, event):
+    def _on_grid_resize(self, _event):
         if self._resize_job is not None:
             self.root.after_cancel(self._resize_job)
-        self._resize_job = self.root.after(120, self.render)
+        self._resize_job = self.root.after(80, self.render)
 
     # --------------------------------------------------------
-    # FOKUS OTOMATIS
+    # FOKUS OTOMATIS (100% IDENTIK DENGAN SISTEM ASLI)
     # --------------------------------------------------------
 
     def focus_quick(self):
@@ -357,7 +467,7 @@ class RestartWinApp:
             pass
 
     # --------------------------------------------------------
-    # LOGIKA QUICK INPUT (ZONA, CZONA, PZONA)
+    # LOGIKA QUICK INPUT (100% IDENTIK DENGAN SISTEM ASLI)
     # --------------------------------------------------------
 
     def process_quick_input(self):
@@ -401,12 +511,13 @@ class RestartWinApp:
             self.focus_quick()
             return
 
-        _, _, cmd_fn, label_fn, _, _ = SECTIONS[tab_idx]
+        _, _, cmd_fn, label_fn, tag_prefix, _, _ = SECTIONS[tab_idx]
+        display_name = ("DCP " if tag_prefix == "DCP" else "Zona ") + label_fn(zona_val)
         self.quick_var.set("")
-        self.on_card(label_fn(zona_val), found_ip, cmd_fn(zona_val))
+        self.on_card(display_name, found_ip, cmd_fn(zona_val))
 
     # --------------------------------------------------------
-    # PENYIMPANAN KONFIGURASI
+    # PENYIMPANAN KONFIGURASI (100% IDENTIK DENGAN SISTEM ASLI)
     # --------------------------------------------------------
 
     def read_source_mode(self):
@@ -470,7 +581,7 @@ class RestartWinApp:
 
         win.title("Pengaturan Sumber Zona")
         win.minsize(460, 540)
-        win.configure(bg=BG)
+        win.configure(bg=BG_ROOT)
         win.transient(self.root)
         self.set_window_icon(win)
 
@@ -489,20 +600,23 @@ class RestartWinApp:
 
         mode_var = tk.StringVar(value=self.source_mode)
 
-        mode_bar = tk.Frame(win, bg=BG, pady=10, padx=12)
+        mode_bar = tk.Frame(win, bg=BG_ROOT, pady=10, padx=12)
         mode_bar.pack(side="top", fill="x")
 
-        act_bar = tk.Frame(win, bg=BG, pady=10, padx=12)
+        act_bar = tk.Frame(win, bg=BG_ROOT, pady=10, padx=12)
         act_bar.pack(side="bottom", fill="x")
 
-        io_bar = tk.Frame(win, bg=BG, padx=12)
+        io_bar = tk.Frame(win, bg=BG_ROOT, padx=12)
         io_bar.pack(side="bottom", fill="x", pady=(8, 0))
 
-        container = tk.Frame(win, bg=SURFACE, padx=14, pady=14, highlightbackground=BORDER, highlightthickness=1)
+        container = tk.Frame(
+            win, bg=BG_SURFACE, padx=14, pady=14,
+            highlightbackground=BORDER_SUBTLE, highlightthickness=1
+        )
         container.pack(side="top", fill="both", expand=True, padx=12)
 
         # --- FORM DATABASE ---
-        db_frame = tk.Frame(container, bg=SURFACE)
+        db_frame = tk.Frame(container, bg=BG_SURFACE)
         cfg = self.db_config or DB_DEFAULTS
         db_entries = {}
         for key, label, secret in [
@@ -513,40 +627,43 @@ class RestartWinApp:
             ("database", "Nama Database", False),
         ]:
             tk.Label(
-                db_frame, text=label, bg=SURFACE, fg=MUTED,
+                db_frame, text=label, bg=BG_SURFACE, fg=TEXT_SECONDARY,
                 font=("Segoe UI", 9), anchor="w"
             ).pack(fill="x", pady=(4, 1))
             ent = tk.Entry(
-                db_frame, bg=CARD_BG, fg=WHITE, insertbackground=WHITE,
+                db_frame, bg=BG_SURFACE_2, fg=TEXT_PRIMARY, insertbackground=TEXT_PRIMARY,
                 bd=0, font=("Segoe UI", 10), show="*" if secret else "",
-                highlightthickness=1, highlightbackground=BORDER, highlightcolor=BLUE
+                highlightthickness=1, highlightbackground=BORDER_SUBTLE, highlightcolor=ACCENT_BLUE
             )
             ent.insert(0, str(cfg.get(key, "")))
             ent.pack(fill="x", ipady=5)
             db_entries[key] = ent
 
         # --- FORM MANUAL ---
-        manual_frame = tk.Frame(container, bg=SURFACE)
+        manual_frame = tk.Frame(container, bg=BG_SURFACE)
         temp_manual = [list(r) for r in self.manual_zones]
 
-        in_row = tk.Frame(manual_frame, bg=SURFACE)
+        in_row = tk.Frame(manual_frame, bg=BG_SURFACE)
         in_row.pack(fill="x", pady=(0, 8))
 
-        tk.Label(in_row, text="Zona", bg=SURFACE, fg=MUTED, font=("Segoe UI", 8)).grid(row=0, column=0, sticky="w")
-        tk.Label(in_row, text="Tipe", bg=SURFACE, fg=MUTED, font=("Segoe UI", 8)).grid(row=0, column=1, sticky="w", padx=6)
-        tk.Label(in_row, text="IP Target", bg=SURFACE, fg=MUTED, font=("Segoe UI", 8)).grid(row=0, column=2, sticky="w")
+        tk.Label(in_row, text="Zona", bg=BG_SURFACE, fg=TEXT_SECONDARY, font=("Segoe UI", 8)).grid(row=0, column=0, sticky="w")
+        tk.Label(in_row, text="Tipe", bg=BG_SURFACE, fg=TEXT_SECONDARY, font=("Segoe UI", 8)).grid(row=0, column=1, sticky="w", padx=6)
+        tk.Label(in_row, text="IP Target", bg=BG_SURFACE, fg=TEXT_SECONDARY, font=("Segoe UI", 8)).grid(row=0, column=2, sticky="w")
 
-        ent_zona = tk.Entry(in_row, bg=CARD_BG, fg=WHITE, insertbackground=WHITE, bd=0, width=9, font=("Segoe UI", 10))
+        ent_zona = tk.Entry(in_row, bg=BG_SURFACE_2, fg=TEXT_PRIMARY, insertbackground=TEXT_PRIMARY, bd=0, width=9, font=("Segoe UI", 10))
         ent_zona.grid(row=1, column=0, ipady=4)
 
         cmb_tipe = ttk.Combobox(in_row, values=list(TIPE_OPTIONS.keys()), state="readonly", width=12)
         cmb_tipe.set("DPD")
         cmb_tipe.grid(row=1, column=1, padx=6, ipady=2)
 
-        ent_ip = tk.Entry(in_row, bg=CARD_BG, fg=WHITE, insertbackground=WHITE, bd=0, width=17, font=("Segoe UI", 10))
+        ent_ip = tk.Entry(in_row, bg=BG_SURFACE_2, fg=TEXT_PRIMARY, insertbackground=TEXT_PRIMARY, bd=0, width=17, font=("Segoe UI", 10))
         ent_ip.grid(row=1, column=2, ipady=4)
 
-        listbox = tk.Listbox(manual_frame, bg=CARD_BG, fg=WHITE, bd=0, font=("Consolas", 9), selectbackground=BLUE)
+        listbox = tk.Listbox(
+            manual_frame, bg=BG_SURFACE_2, fg=TEXT_PRIMARY, bd=0,
+            font=("Consolas", 9), selectbackground=ACCENT_BLUE
+        )
         listbox.pack(fill="both", expand=True, pady=6)
 
         def refresh_listbox():
@@ -584,14 +701,14 @@ class RestartWinApp:
                 temp_manual.pop(sel[0])
                 refresh_listbox()
 
-        btn_m_row = tk.Frame(manual_frame, bg=SURFACE)
+        btn_m_row = tk.Frame(manual_frame, bg=BG_SURFACE)
         btn_m_row.pack(fill="x", pady=(0, 6))
         tk.Button(
-            btn_m_row, text="+ Tambah Zona", bg=BLUE, fg=WHITE,
+            btn_m_row, text="+ Tambah Zona", bg=ACCENT_BLUE, fg=TEXT_PRIMARY,
             bd=0, padx=10, pady=5, cursor="hand2", font=("Segoe UI", 8, "bold"), command=add_manual
         ).pack(side="left")
         tk.Button(
-            btn_m_row, text="Hapus Terpilih", bg=RED, fg=WHITE,
+            btn_m_row, text="Hapus Terpilih", bg=ACCENT_ROSE, fg=TEXT_PRIMARY,
             bd=0, padx=10, pady=5, cursor="hand2", font=("Segoe UI", 8, "bold"), command=del_manual
         ).pack(side="right")
 
@@ -602,24 +719,24 @@ class RestartWinApp:
             db_frame.pack_forget()
             manual_frame.pack_forget()
             if m == "db":
-                btn_db.config(bg=BLUE, fg=WHITE)
-                btn_man.config(bg=CARD_BG, fg=MUTED)
+                btn_db.config(bg=ACCENT_BLUE, fg=TEXT_PRIMARY)
+                btn_man.config(bg=BG_SURFACE_2, fg=TEXT_SECONDARY)
                 db_frame.pack(fill="both", expand=True)
             else:
-                btn_man.config(bg=BLUE, fg=WHITE)
-                btn_db.config(bg=CARD_BG, fg=MUTED)
+                btn_man.config(bg=ACCENT_BLUE, fg=TEXT_PRIMARY)
+                btn_db.config(bg=BG_SURFACE_2, fg=TEXT_SECONDARY)
                 manual_frame.pack(fill="both", expand=True)
             win.update_idletasks()
 
         btn_db = tk.Button(
             mode_bar, text="MODE DATABASE", font=("Segoe UI", 9, "bold"),
-            fg=WHITE, bd=0, pady=7, cursor="hand2", command=lambda: switch_mode("db")
+            fg=TEXT_PRIMARY, bd=0, pady=7, cursor="hand2", command=lambda: switch_mode("db")
         )
         btn_db.pack(side="left", fill="x", expand=True, padx=(0, 4))
 
         btn_man = tk.Button(
             mode_bar, text="MODE MANUAL", font=("Segoe UI", 9, "bold"),
-            fg=WHITE, bd=0, pady=7, cursor="hand2", command=lambda: switch_mode("manual")
+            fg=TEXT_PRIMARY, bd=0, pady=7, cursor="hand2", command=lambda: switch_mode("manual")
         )
         btn_man.pack(side="left", fill="x", expand=True, padx=(4, 0))
 
@@ -694,12 +811,12 @@ class RestartWinApp:
                 messagebox.showerror("Import Gagal", "Gagal membaca file pengaturan:\n{}".format(e), parent=win)
 
         tk.Button(
-            io_bar, text="EXPORT SETTING (.JSON)", bg=CARD_BG, fg=WHITE,
+            io_bar, text="EXPORT SETTING (.JSON)", bg=BG_SURFACE_2, fg=TEXT_PRIMARY,
             font=("Segoe UI", 8, "bold"), bd=0, pady=6, cursor="hand2", command=export_settings
         ).pack(side="left", fill="x", expand=True, padx=(0, 4))
 
         tk.Button(
-            io_bar, text="IMPORT SETTING (.JSON)", bg=CARD_BG, fg=WHITE,
+            io_bar, text="IMPORT SETTING (.JSON)", bg=BG_SURFACE_2, fg=TEXT_PRIMARY,
             font=("Segoe UI", 8, "bold"), bd=0, pady=6, cursor="hand2", command=import_settings
         ).pack(side="left", fill="x", expand=True, padx=(4, 0))
 
@@ -732,13 +849,13 @@ class RestartWinApp:
             self.load_zones()
 
         tk.Button(
-            act_bar, text="SIMPAN & TERAPKAN", bg=GREEN, fg=WHITE,
+            act_bar, text="SIMPAN & TERAPKAN", bg=ACCENT_EMERALD, fg=TEXT_PRIMARY,
             font=("Segoe UI", 9, "bold"), bd=0, pady=8, cursor="hand2", command=save_all
         ).pack(side="left", fill="x", expand=True, padx=(0, 4))
 
         if not first_time:
             tk.Button(
-                act_bar, text="BATAL", bg=RED, fg=WHITE,
+                act_bar, text="BATAL", bg=ACCENT_ROSE, fg=TEXT_PRIMARY,
                 font=("Segoe UI", 9, "bold"), bd=0, pady=8, cursor="hand2", command=on_close
             ).pack(side="left", fill="x", expand=True, padx=(4, 0))
 
@@ -756,7 +873,7 @@ class RestartWinApp:
         win.grab_set()
 
     # --------------------------------------------------------
-    # LOAD DATA ZONA
+    # LOAD DATA ZONA (100% IDENTIK DENGAN SISTEM ASLI)
     # --------------------------------------------------------
 
     def load_zones(self):
@@ -765,25 +882,25 @@ class RestartWinApp:
 
         if self.source_mode == "manual":
             if not self.manual_zones:
-                self._set_conn_state("MANUAL KOSONG", ORANGE)
+                self._set_conn_state("MANUAL KOSONG", ACCENT_AMBER, ACCENT_AMBER_DARK)
                 self.set_status("Daftar zona manual kosong. Silakan isi di Setting.")
                 self.open_settings(first_time=True)
                 return
 
             self.data = group_and_sort_rows(self.manual_zones)
-            self._set_conn_state("MANUAL MODE", BLUE)
+            self._set_conn_state("MANUAL MODE", ACCENT_BLUE, ACCENT_BLUE_DARK)
             self.set_status("Konfigurasi manual dimuat ({} item).".format(len(self.manual_zones)))
             self.render()
             return
 
         if not self.db_config:
-            self._set_conn_state("BELUM DISETTING", ORANGE)
+            self._set_conn_state("BELUM DISETTING", ACCENT_AMBER, ACCENT_AMBER_DARK)
             self.set_status("Pilih konfigurasi Database atau Manual.")
             self.open_settings(first_time=True)
             return
 
         self.set_status("Mengambil data dari database...")
-        self._set_conn_state("LOADING", ORANGE)
+        self._set_conn_state("LOADING...", ACCENT_AMBER, ACCENT_AMBER_DARK)
         threading.Thread(target=self._load_thread, daemon=True).start()
 
     def _load_thread(self):
@@ -809,32 +926,31 @@ class RestartWinApp:
     def _apply_data(self, data, msg, connected):
         self.data = data
         if connected:
-            self._set_conn_state("DB CONNECTED", GREEN)
+            self._set_conn_state("DB CONNECTED", ACCENT_EMERALD, ACCENT_EMERALD_DARK)
         else:
-            self._set_conn_state("CACHE MODE", ORANGE)
+            self._set_conn_state("CACHE MODE", ACCENT_AMBER, ACCENT_AMBER_DARK)
         self.set_status(msg)
         self.render()
 
-    def _set_conn_state(self, text, color):
-        self.conn_label.config(text=text, fg=color)
-        self.conn_badge.config(text=text, fg=color)
+    def _set_conn_state(self, text, fg_color, bg_color):
+        self.conn_pill.config(text="\u25cf " + text, fg=fg_color, bg=bg_color)
 
     # --------------------------------------------------------
-    # RENDER AUTO-FIT GRID (SEMUA ZONA TAMPIL TANPA SCROLLING)
+    # RENDER VECTOR ROUNDED TILES (100% MUAT 1 LAYAR, TANPA SCROLL)
     # --------------------------------------------------------
 
     def select_tab(self, idx):
         self.current_tab = idx
         for i, btn in enumerate(self.tab_buttons):
             if i == idx:
-                btn.config(bg=SECTIONS[i][4], fg=WHITE)
+                btn.config(bg=SECTIONS[i][5], fg=TEXT_PRIMARY)
             else:
-                btn.config(bg=SURFACE, fg=MUTED)
+                btn.config(bg=BG_SURFACE, fg=TEXT_SECONDARY)
         self.render()
         self.focus_quick()
 
-    def _compute_best_cols(self, count, width, height, min_w=96, min_h=44):
-        """Menghitung jumlah kolom terbaik agar seluruh tombol zona muat dalam 1 layar."""
+    def _compute_best_cols(self, count, width, height, min_w=96, min_h=46):
+        """Hitung kolom optimal agar seluruh kartu zona tampil sekaligus dalam 1 viewport."""
         if count <= 1:
             return 1
         max_cols_by_width = max(2, width // min_w)
@@ -845,127 +961,190 @@ class RestartWinApp:
                 best_cols = c
                 if c >= 3:
                     break
-        # Jika masih melebihi tinggi, paksa kolom lebih banyak agar tetap tanpa scroll
         rows_needed = math.ceil(count / best_cols)
         if rows_needed * min_h > height:
             target_rows = max(1, height // min_h)
             best_cols = max(best_cols, math.ceil(count / target_rows))
         return min(count, max(2, best_cols))
 
-    def render(self):
-        for w in self.grid_container.winfo_children():
-            w.destroy()
-
-        _, tipe, cmd_fn, label_fn, color, hover_color = SECTIONS[self.current_tab]
-        items = self.data.get(tipe, [])
-
-        if not items:
-            tk.Label(
-                self.grid_container,
-                text="DATA TIDAK DITEMUKAN\nTidak ada zona untuk kategori ini.",
-                font=("Segoe UI", 10, "bold"), bg=BG, fg=MUTED, justify="center"
-            ).pack(fill="both", expand=True, pady=30)
+    def _draw_zone_tile(self, x1, y1, x2, y2, tag_prefix, zona_num, ip, accent, accent_dark, display_name, command, compact=False):
+        """Menggambar 1 kartu zona bergaya modern rounded tile pada grid_canvas."""
+        tag = "tile_{}_{}".format(zona_num, id((x1, y1)))
+        pad = 3
+        bx1, by1, bx2, by2 = x1 + pad, y1 + pad, x2 - pad, y2 - pad
+        if bx2 - bx1 < 16 or by2 - by1 < 16:
             return
 
-        cw = max(320, self.grid_container.winfo_width())
-        ch = max(220, self.grid_container.winfo_height())
+        bg_id = draw_rounded_rect(
+            self.grid_canvas, bx1, by1, bx2, by2, 9,
+            fill=BG_TILE, outline=BORDER_SUBTLE, width=1, tags=(tag, "clickable")
+        )
 
+        # Indikator strip aksen di bagian atas atau kiri kartu
+        bar_w = 4
+        draw_rounded_rect(
+            self.grid_canvas, bx1 + 4, by1 + 7, bx1 + 4 + bar_w, by2 - 7, 2,
+            fill=accent, outline="", tags=(tag, "clickable")
+        )
+
+        cx = bx1 + 15
+        tile_h = by2 - by1
+        tile_w = bx2 - bx1
+
+        if compact or tile_h < 46:
+            # Mode padat saat zona sangat banyak di layar kecil
+            self.grid_canvas.create_text(
+                cx, (by1 + by2) / 2, text="{} {}".format(tag_prefix, zona_num),
+                fill=TEXT_PRIMARY, font=("Segoe UI", 9, "bold"),
+                anchor="w", tags=(tag, "clickable")
+            )
+            if tile_w >= 135:
+                self.grid_canvas.create_text(
+                    bx2 - 8, (by1 + by2) / 2, text=ip.split(".")[-1],
+                    fill=TEXT_MUTED, font=("Consolas", 8),
+                    anchor="e", tags=(tag, "clickable")
+                )
+        else:
+            # Label kecil kategori + Nomor Zona besar + IP Target monospace
+            self.grid_canvas.create_text(
+                cx, by1 + 12, text=tag_prefix,
+                fill=accent, font=("Segoe UI", 7, "bold"),
+                anchor="w", tags=(tag, "clickable")
+            )
+            self.grid_canvas.create_text(
+                cx, (by1 + by2) / 2 + 1, text=str(zona_num),
+                fill=TEXT_PRIMARY, font=("Segoe UI", 13 if tile_h >= 60 else 11, "bold"),
+                anchor="w", tags=(tag, "clickable")
+            )
+            if tile_h >= 54:
+                self.grid_canvas.create_text(
+                    cx, by2 - 11, text=ip,
+                    fill=TEXT_SECONDARY, font=("Consolas", 8),
+                    anchor="w", tags=(tag, "clickable")
+                )
+
+            # Badge status kecil di sudut kanan atas
+            self.grid_canvas.create_oval(
+                bx2 - 14, by1 + 9, bx2 - 8, by1 + 15,
+                fill=accent, outline="", tags=(tag, "clickable")
+            )
+
+        # Interaksi hover & klik
+        self.grid_canvas.tag_bind(
+            tag, "<Enter>",
+            lambda _e, b=bg_id, ac=accent: (
+                self.grid_canvas.itemconfig(b, fill=BG_TILE_HOVER, outline=ac),
+                self.grid_canvas.config(cursor="hand2")
+            )
+        )
+        self.grid_canvas.tag_bind(
+            tag, "<Leave>",
+            lambda _e, b=bg_id: (
+                self.grid_canvas.itemconfig(b, fill=BG_TILE, outline=BORDER_SUBTLE),
+                self.grid_canvas.config(cursor="")
+            )
+        )
+        self.grid_canvas.tag_bind(
+            tag, "<Button-1>",
+            lambda _e, nm=display_name, target_ip=ip, cmd=command: self.on_card(nm, target_ip, cmd)
+        )
+
+    def render(self):
+        self.grid_canvas.delete("all")
+
+        _, tipe, cmd_fn, label_fn, tag_prefix, accent, accent_dark = SECTIONS[self.current_tab]
+        items = self.data.get(tipe, [])
+        self.count_label.config(text="{} ZONA".format(len(items)))
+
+        cw = max(320, self.grid_canvas.winfo_width())
+        ch = max(220, self.grid_canvas.winfo_height())
+
+        if not items:
+            draw_rounded_rect(
+                self.grid_canvas, 8, 8, cw - 8, ch - 8, 12,
+                fill=BG_SURFACE, outline=BORDER_SUBTLE, width=1
+            )
+            self.grid_canvas.create_text(
+                cw / 2, ch / 2 - 10, text="DATA ZONA TIDAK DITEMUKAN",
+                fill=TEXT_PRIMARY, font=("Segoe UI", 11, "bold")
+            )
+            self.grid_canvas.create_text(
+                cw / 2, ch / 2 + 12, text="Periksa koneksi database atau buka menu Setting.",
+                fill=TEXT_SECONDARY, font=("Segoe UI", 9)
+            )
+            return
+
+        # --- TAB DCP (P_MAP): KELOMPOK PER IP TARGET DALAM 1 LAYAR ---
         if tipe == "P_MAP":
             groups = {}
             for zona, ip in items:
                 groups.setdefault(ip, []).append(zona)
 
             sorted_groups = sorted(groups.items())
-            group_count = len(sorted_groups)
+            g_count = len(sorted_groups)
+            g_h = ch / max(1, g_count)
 
             for g_idx, (ip, zonas) in enumerate(sorted_groups):
-                self.grid_container.rowconfigure(g_idx, weight=1)
-                self.grid_container.columnconfigure(0, weight=1)
-
-                card = tk.Frame(
-                    self.grid_container, bg=SURFACE, padx=8, pady=5,
-                    highlightbackground=BORDER, highlightthickness=1
+                gy1 = g_idx * g_h + 2
+                gy2 = (g_idx + 1) * g_h - 2
+                draw_rounded_rect(
+                    self.grid_canvas, 3, gy1, cw - 3, gy2, 10,
+                    fill=BG_SURFACE, outline=BORDER_SUBTLE, width=1
                 )
-                card.grid(row=g_idx, column=0, sticky="nsew", pady=2)
 
-                hdr = tk.Frame(card, bg=SURFACE)
-                hdr.pack(fill="x", pady=(0, 3))
-                tk.Label(hdr, text="IP TARGET", font=("Segoe UI", 7, "bold"), bg=SURFACE, fg=color).pack(side="left")
-                tk.Label(hdr, text=ip, font=("Consolas", 8, "bold"), bg=SURFACE, fg=MUTED).pack(side="right")
+                # Header IP Target
+                self.grid_canvas.create_text(
+                    13, gy1 + 13, text="IP TARGET", fill=accent,
+                    font=("Segoe UI", 7, "bold"), anchor="w"
+                )
+                self.grid_canvas.create_text(
+                    cw - 13, gy1 + 13, text=ip, fill=TEXT_PRIMARY,
+                    font=("Consolas", 8, "bold"), anchor="e"
+                )
 
-                grid = tk.Frame(card, bg=SURFACE)
-                grid.pack(fill="both", expand=True)
+                inner_y1 = gy1 + 24
+                inner_y2 = gy2 - 4
+                inner_h = max(28, inner_y2 - inner_y1)
+                inner_w = cw - 12
 
-                per_group_h = max(40, (ch // max(1, group_count)) - 28)
-                cols = self._compute_best_cols(len(zonas), cw - 20, per_group_h, min_w=78, min_h=30)
+                cols = self._compute_best_cols(len(zonas), inner_w, inner_h, min_w=76, min_h=30)
                 rows = math.ceil(len(zonas) / cols)
-
-                for c in range(cols):
-                    grid.columnconfigure(c, weight=1, uniform="pmap_col")
-                for r in range(rows):
-                    grid.rowconfigure(r, weight=1)
+                cell_w = inner_w / cols
+                cell_h = inner_h / rows
 
                 for idx, z in enumerate(zonas):
                     r, c = divmod(idx, cols)
-                    b = tk.Button(
-                        grid, text="Z " + z, font=("Segoe UI", 8, "bold"),
-                        bg=color, fg=WHITE, activebackground=hover_color, activeforeground=WHITE,
-                        bd=0, relief="flat", cursor="hand2", takefocus=0,
-                        command=lambda zz=z, i=ip: self.on_card(label_fn(zz), i, cmd_fn(zz))
+                    tx1 = 6 + c * cell_w
+                    ty1 = inner_y1 + r * cell_h
+                    tx2 = tx1 + cell_w
+                    ty2 = ty1 + cell_h
+                    self._draw_zone_tile(
+                        tx1, ty1, tx2, ty2, "DCP", label_fn(z), ip,
+                        accent, accent_dark, "DCP " + label_fn(z), cmd_fn(z), compact=True
                     )
-                    b.grid(row=r, column=c, sticky="nsew", padx=2, pady=2)
-                    b.bind("<Enter>", lambda e, btn=b, hc=hover_color: btn.config(bg=hc))
-                    b.bind("<Leave>", lambda e, btn=b, bc=color: btn.config(bg=bc))
             return
 
-        # STANDARD & REOPEN (ALL ZONES FIT IN 1 VIEW, NO SCROLLING)
-        cols = self._compute_best_cols(len(items), cw, ch, min_w=105, min_h=46)
+        # --- TAB RESTART & REOPEN DPD: AUTO-FIT ALL ZONES IN 1 SCREEN ---
+        cols = self._compute_best_cols(len(items), cw, ch, min_w=104, min_h=48)
         rows = math.ceil(len(items) / cols)
-        compact = rows >= 6 or cols >= 5
-
-        for c in range(cols):
-            self.grid_container.columnconfigure(c, weight=1, uniform="zone_col")
-        for r in range(rows):
-            self.grid_container.rowconfigure(r, weight=1, uniform="zone_row")
-
-        title_font = ("Segoe UI", 9 if compact else 11, "bold")
-        sub_font = ("Consolas", 7 if compact else 8)
-        pad_y = 2 if compact else 4
+        cell_w = cw / cols
+        cell_h = ch / rows
+        compact = cell_h < 52 or cell_w < 105
 
         for idx, (zona, ip) in enumerate(items):
             r, c = divmod(idx, cols)
-            card = tk.Frame(
-                self.grid_container, bg=CARD_BG, cursor="hand2",
-                highlightbackground=BORDER, highlightthickness=1
+            x1 = c * cell_w
+            y1 = r * cell_h
+            x2 = x1 + cell_w
+            y2 = y1 + cell_h
+            z_lbl = label_fn(zona)
+            self._draw_zone_tile(
+                x1, y1, x2, y2, tag_prefix, z_lbl, ip,
+                accent, accent_dark, "Zona " + z_lbl, cmd_fn(zona), compact=compact
             )
-            card.grid(row=r, column=c, sticky="nsew", padx=3, pady=3)
-
-            accent = tk.Frame(card, bg=color, width=4)
-            accent.pack(side="left", fill="y")
-
-            body = tk.Frame(card, bg=CARD_BG, padx=6, pady=pad_y)
-            body.pack(side="left", fill="both", expand=True)
-
-            lbl_t = tk.Label(body, text=label_fn(zona), font=title_font, bg=CARD_BG, fg=WHITE, anchor="w")
-            lbl_t.pack(fill="x", expand=True)
-
-            lbl_s = tk.Label(body, text=ip, font=sub_font, bg=CARD_BG, fg=MUTED, anchor="w")
-            lbl_s.pack(fill="x")
-
-            hover_widgets = (card, body, lbl_t, lbl_s)
-            for widget in hover_widgets:
-                widget.bind("<Button-1>", lambda e, z=zona, i=ip: self.on_card(label_fn(z), i, cmd_fn(z)))
-                widget.bind("<Enter>", lambda e, ws=hover_widgets, cd=card, ac=color: (
-                    [w.config(bg=CARD_HOVER) for w in ws],
-                    cd.config(highlightbackground=ac)
-                ))
-                widget.bind("<Leave>", lambda e, ws=hover_widgets, cd=card: (
-                    [w.config(bg=CARD_BG) for w in ws],
-                    cd.config(highlightbackground=BORDER)
-                ))
 
     # --------------------------------------------------------
-    # EKSEKUSI PERINTAH
+    # EKSEKUSI PERINTAH (100% IDENTIK DENGAN SISTEM ASLI)
     # --------------------------------------------------------
 
     def on_card(self, name, ip, command):
@@ -989,25 +1168,27 @@ class RestartWinApp:
 
         self.busy = True
         self.set_status("Mengirim {} ke {} ({})...".format(command, name, ip))
-        self._set_conn_state("PROCESSING", ORANGE)
+        self._set_conn_state("PROCESSING", ACCENT_AMBER, ACCENT_AMBER_DARK)
 
         def work():
             ok, msg = send_command(ip, command)
             if ok:
                 result = "[SUKSES] {} - Perintah {} berhasil.".format(name, command)
-                color = GREEN
+                color = ACCENT_EMERALD
+                bg_c = ACCENT_EMERALD_DARK
             else:
                 result = "[GAGAL] {} - {}".format(name, msg)
-                color = RED
+                color = ACCENT_ROSE
+                bg_c = ACCENT_ROSE_DARK
 
-            self.root.after(0, lambda: self.finish_execute(result, color, ok))
+            self.root.after(0, lambda: self.finish_execute(result, color, bg_c, ok))
 
         threading.Thread(target=work, daemon=True).start()
 
-    def finish_execute(self, result, color, ok):
+    def finish_execute(self, result, color, bg_c, ok):
         self.busy = False
         self.set_status(result)
-        self._set_conn_state("COMMAND OK" if ok else "COMMAND FAILED", color)
+        self._set_conn_state("COMMAND OK" if ok else "COMMAND FAILED", color, bg_c)
         self.show_toast_popup(ok, result)
         self.focus_quick()
 
@@ -1015,22 +1196,39 @@ class RestartWinApp:
         if detail.startswith("["):
             detail = detail.split("]", 1)[-1].strip()
 
-        accent = GREEN if ok else RED
-        title = "BERHASIL" if ok else "GAGAL"
+        accent = ACCENT_EMERALD if ok else ACCENT_ROSE
+        badge_bg = ACCENT_EMERALD_DARK if ok else ACCENT_ROSE_DARK
+        title = "PERINTAH TERKIRIM" if ok else "EKSEKUSI GAGAL"
+        icon_char = "\u2713" if ok else "\u2715"
 
         pop = tk.Toplevel(self.root)
         pop.overrideredirect(True)
-        pop.configure(bg=SURFACE, highlightbackground=accent, highlightthickness=2)
+        pop.configure(bg=BG_SURFACE, highlightbackground=accent, highlightthickness=2)
         self.set_window_icon(pop)
 
         self.root.update_idletasks()
-        w, h = 320, 118
+        w, h = 330, 110
         x = self.root.winfo_x() + (self.root.winfo_width() // 2) - (w // 2)
         y = self.root.winfo_y() + (self.root.winfo_height() // 2) - (h // 2)
         pop.geometry("{}x{}+{}+{}".format(w, h, x, y))
 
-        tk.Label(pop, text=title, font=("Segoe UI", 13, "bold"), bg=SURFACE, fg=accent).pack(pady=(14, 4))
-        tk.Label(pop, text=detail, font=("Segoe UI", 8), bg=SURFACE, fg=WHITE, wraplength=280, justify="center").pack(padx=12)
+        top = tk.Frame(pop, bg=BG_SURFACE)
+        top.pack(fill="x", padx=14, pady=(12, 4))
+
+        tk.Label(
+            top, text=icon_char, font=("Segoe UI", 10, "bold"),
+            bg=badge_bg, fg=accent, width=3, pady=2
+        ).pack(side="left", padx=(0, 8))
+
+        tk.Label(
+            top, text=title, font=("Segoe UI", 11, "bold"),
+            bg=BG_SURFACE, fg=accent
+        ).pack(side="left")
+
+        tk.Label(
+            pop, text=detail, font=("Segoe UI", 8),
+            bg=BG_SURFACE, fg=TEXT_PRIMARY, wraplength=296, justify="left", anchor="w"
+        ).pack(fill="x", padx=14, pady=(2, 10))
 
         pop.after(1400 if ok else 3000, lambda: (pop.destroy(), self.focus_quick()))
 
