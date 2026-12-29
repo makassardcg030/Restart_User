@@ -41,6 +41,7 @@ DB_TIMEOUT = 5
 CLIENT_PORT = 5005
 SOCKET_TIMEOUT = 2
 CONFIRM_BEFORE_SEND = False
+VNC_DEBUG = False  # True: tulis kandidat jendela VNC ke vnc_debug.log
 
 # ============================================================
 # MODERN FLUENT DESIGN TOKENS (OBSIDIAN & GLASS SLATE)
@@ -126,13 +127,34 @@ def detect_ultravnc_path():
 # WIN32 HELPER UNTUK EMBED ULTRAVNC KE DALAM TKINTER
 # ============================================================
 
-def find_hwnd_by_pid(pid):
-    """Mencari main HWND (window handle) milik PID tertentu di Windows."""
+def _win_text(hwnd):
+    user32 = ctypes.windll.user32
+    n = user32.GetWindowTextLengthW(hwnd)
+    buf = ctypes.create_unicode_buffer(n + 1)
+    user32.GetWindowTextW(hwnd, buf, n + 1)
+    return buf.value
+
+
+def _win_class(hwnd):
+    buf = ctypes.create_unicode_buffer(256)
+    ctypes.windll.user32.GetClassNameW(hwnd, buf, 256)
+    return buf.value
+
+
+def is_window(hwnd):
+    if os.name != "nt" or not hwnd:
+        return False
+    return bool(ctypes.windll.user32.IsWindow(hwnd))
+
+
+def list_vnc_windows(pid, host_hint=""):
+    """Mengumpulkan semua jendela top-level yang tampak milik proses viewer,
+    atau yang judulnya memuat IP target."""
     if os.name != "nt":
-        return None
+        return []
     user32 = ctypes.windll.user32
     found = []
-
+    host_l = (host_hint or "").lower()
     EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
 
     def callback(hwnd, _lparam):
@@ -140,18 +162,50 @@ def find_hwnd_by_pid(pid):
             return True
         proc_id = ctypes.c_ulong()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(proc_id))
-        if proc_id.value == pid:
-            rect = (ctypes.c_long * 4)()
-            user32.GetWindowRect(hwnd, rect)
-            w = rect[2] - rect[0]
-            h = rect[3] - rect[1]
-            # Abaikan jendela kecil/dialog splash sementara, ambil jendela viewer utama
-            if w > 120 and h > 100:
-                found.append(hwnd)
+        title = _win_text(hwnd)
+        host_match = bool(host_l) and host_l in title.lower()
+        if proc_id.value != pid and not host_match:
+            return True
+        rect = (ctypes.c_long * 4)()
+        user32.GetWindowRect(hwnd, rect)
+        found.append({
+            "hwnd": hwnd,
+            "title": title,
+            "cls": _win_class(hwnd),
+            "w": rect[2] - rect[0],
+            "h": rect[3] - rect[1],
+            "host_match": host_match,
+            # Dialog "Connecting..." UltraVNC bukan jendela sesi, jangan ditempel
+            "connecting": "connect" in title.lower(),
+        })
         return True
 
     user32.EnumWindows(EnumWindowsProc(callback), 0)
-    return found[0] if found else None
+    return found
+
+
+def pick_session_window(cands):
+    """Memilih jendela sesi VNC: bukan dialog Connecting, ukuran wajar,
+    judul memuat IP target lebih diutamakan, lalu yang paling besar."""
+    good = [c for c in cands if not c["connecting"] and c["w"] > 120 and c["h"] > 100]
+    if not good:
+        return None
+    good.sort(key=lambda c: (c["host_match"], c["w"] * c["h"]), reverse=True)
+    top = good[0]
+    return top["hwnd"], (top["host_match"], top["w"] * top["h"])
+
+
+def log_vnc_candidates(cands):
+    """Menulis daftar jendela kandidat ke vnc_debug.log (untuk diagnosa)."""
+    try:
+        path = os.path.join(get_app_dir(), "vnc_debug.log")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("\n[{}]\n".format(datetime.now().strftime("%H:%M:%S")))
+            for c in cands:
+                f.write("  hwnd={} {}x{} cls={!r} title={!r}\n".format(
+                    c["hwnd"], c["w"], c["h"], c["cls"], c["title"]))
+    except Exception:
+        pass
 
 
 def embed_window(child_hwnd, parent_hwnd, width, height):
@@ -847,59 +901,67 @@ class RestartWinApp:
 
             self.vnc_proc = subprocess.Popen(cmd, cwd=os.path.dirname(exe_path) or None)
             pid = self.vnc_proc.pid
+            host_ip = ip
 
             def attach_worker():
-                hwnd = None
-                for _ in range(40):  # tunggu hingga ~8 detik agar window UltraVNC muncul
-                    if session_id != self._vnc_session_id:
-                        return
+                last_hwnd = None
+                last_score = None
+                last_sig = None
+                deadline = time.time() + 15  # batas tunggu jendela sesi (bukan dialog "Connecting")
+                while session_id == self._vnc_session_id:
                     if self.vnc_proc is None or self.vnc_proc.poll() is not None:
                         break
-                    hwnd = find_hwnd_by_pid(pid)
-                    if hwnd:
+
+                    cands = list_vnc_windows(pid, host_ip)
+                    if VNC_DEBUG:
+                        sig = tuple((c["hwnd"], c["title"], c["w"], c["h"]) for c in cands)
+                        if sig != last_sig:
+                            last_sig = sig
+                            log_vnc_candidates(cands)
+
+                    picked = pick_session_window(cands)
+                    if picked:
+                        hwnd, score = picked
+                        stale = not is_window(last_hwnd)
+                        if hwnd != last_hwnd and (stale or last_score is None or score > last_score):
+                            last_hwnd, last_score = hwnd, score
+                            self.root.after(0, lambda h=hwnd, s=session_id: self._embed_vnc_session(s, h))
+                    elif last_hwnd is None and time.time() > deadline:
+                        self.root.after(0, lambda s=session_id: self._vnc_embed_failed(s))
                         break
-                    time.sleep(0.2)
 
-                if session_id != self._vnc_session_id:
-                    return
-
-                def finalize():
-                    if session_id != self._vnc_session_id:
-                        return
-                    if hwnd:
-                        self.vnc_hwnd = hwnd
-                        parent_hwnd = self.vnc_host_frame.winfo_id()
-                        w = self.vnc_host_frame.winfo_width()
-                        h = self.vnc_host_frame.winfo_height()
-                        ok = embed_window(hwnd, parent_hwnd, w, h)
-                        if ok:
-                            self.root.after(300, lambda: resize_embedded_window(
-                                hwnd, self.vnc_host_frame.winfo_width(), self.vnc_host_frame.winfo_height()
-                            ))
-                            self.vnc_status_lbl.config(
-                                text="Terhubung (Embedded View Only): {}".format(target), fg=ACCENT_EMERALD
-                            )
-                        else:
-                            self.vnc_status_lbl.config(
-                                text="UltraVNC terbuka di jendela terpisah.", fg=ACCENT_AMBER
-                            )
-                    else:
-                        self.vnc_status_lbl.config(
-                            text="Gagal menempelkan jendela VNC (pastikan host aktif / password benar).",
-                            fg=ACCENT_ROSE
-                        )
-
-                    # Tarik fokus ketikan kembali ke kolom input Quick Command
-                    self.root.after(150, self.focus_quick)
-                    self.root.after(500, self.focus_quick)
-
-                self.root.after(0, finalize)
+                    time.sleep(0.4)
 
             threading.Thread(target=attach_worker, daemon=True).start()
             return True
         except Exception as e:
             self.set_status("[VNC INFO] Gagal membuka VNC ({}), perintah socket tetap dikirim.".format(e))
             return False
+
+    def _embed_vnc_session(self, session_id, hwnd):
+        if session_id != self._vnc_session_id:
+            return
+        parent_hwnd = self.vnc_host_frame.winfo_id()
+        w = self.vnc_host_frame.winfo_width()
+        h = self.vnc_host_frame.winfo_height()
+        ok = embed_window(hwnd, parent_hwnd, w, h)
+        self.vnc_hwnd = hwnd
+        target = self._format_vnc_target(self.vnc_active_target[1]) if self.vnc_active_target else ""
+        if ok:
+            self.root.after(300, lambda: resize_embedded_window(
+                hwnd, self.vnc_host_frame.winfo_width(), self.vnc_host_frame.winfo_height()
+            ))
+            self.vnc_status_lbl.config(text="Terhubung (Embedded View Only): {}".format(target), fg=ACCENT_EMERALD)
+        else:
+            self.vnc_status_lbl.config(text="Gagal menempelkan jendela VNC ke panel.", fg=ACCENT_ROSE)
+        self.root.after(150, self.focus_quick)
+
+    def _vnc_embed_failed(self, session_id):
+        if session_id != self._vnc_session_id:
+            return
+        self.vnc_status_lbl.config(
+            text="Jendela sesi VNC tidak ditemukan (cek host / password).", fg=ACCENT_ROSE
+        )
 
     def _open_active_vnc_external(self):
         name, ip = self.vnc_active_target
