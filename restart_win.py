@@ -155,21 +155,25 @@ def find_hwnd_by_pid(pid):
 
 
 def embed_window(child_hwnd, parent_hwnd, width, height):
-    """Menempelkan jendela child (UltraVNC) ke dalam container Tkinter."""
+    """Menempelkan jendela UltraVNC ke dalam frame Tkinter tanpa border & title bar."""
     if os.name != "nt":
         return False
     try:
         user32 = ctypes.windll.user32
+        user32.SetParent(child_hwnd, parent_hwnd)
+
+        # Hapus seluruh style jendela luar (caption, border, frame, menu)
         style = user32.GetWindowLongW(child_hwnd, GWL_STYLE)
         style &= ~(WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)
         style |= WS_CHILD | WS_VISIBLE
         user32.SetWindowLongW(child_hwnd, GWL_STYLE, style)
-        user32.SetParent(child_hwnd, parent_hwnd)
-        user32.MoveWindow(child_hwnd, 0, 0, max(10, int(width)), max(10, int(height)), True)
+
+        # Paksa Windows menerapkan perubahan style & ukuran
         user32.SetWindowPos(
             child_hwnd, 0, 0, 0, max(10, int(width)), max(10, int(height)),
             SWP_NOZORDER | SWP_FRAMECHANGED
         )
+        user32.MoveWindow(child_hwnd, 0, 0, max(10, int(width)), max(10, int(height)), True)
         return True
     except Exception:
         return False
@@ -822,7 +826,13 @@ class RestartWinApp:
             # Tampilkan layout split 30% Restart Control / 70% VNC
             self._apply_split_layout(True)
 
-            cmd = [exe_path, "-connect", target, "-viewonly"]
+            cmd = [
+                exe_path,
+                "-connect", target,
+                "-viewonly",
+                "-notoolbar",
+                "-autoscaling",
+            ]
             vnc_pass = self.vnc_config.get("password", "")
             if vnc_pass:
                 cmd.extend(["-password", vnc_pass])
@@ -855,6 +865,9 @@ class RestartWinApp:
                         h = self.vnc_host_frame.winfo_height()
                         ok = embed_window(hwnd, parent_hwnd, w, h)
                         if ok:
+                            self.root.after(300, lambda: resize_embedded_window(
+                                hwnd, self.vnc_host_frame.winfo_width(), self.vnc_host_frame.winfo_height()
+                            ))
                             self.vnc_status_lbl.config(
                                 text="Terhubung (Embedded View Only): {}".format(target), fg=ACCENT_EMERALD
                             )
