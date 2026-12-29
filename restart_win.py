@@ -160,26 +160,23 @@ def embed_window(child_hwnd, parent_hwnd, width, height):
         return False
     try:
         user32 = ctypes.windll.user32
+        w = max(10, int(width))
+        h = max(10, int(height))
 
-        # 1. Hapus style jendela luar (border, title bar, minimize/maximize) TERLEBIH DAHULU
+        # Lepas dari top-level terlebih dahulu, lalu ubah ke WS_CHILD
         style = user32.GetWindowLongW(child_hwnd, GWL_STYLE)
         style &= ~(WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)
         style |= WS_CHILD | WS_VISIBLE
         user32.SetWindowLongW(child_hwnd, GWL_STYLE, style)
 
-        # 2. Tempelkan ke dalam parent_hwnd (vnc_host_frame)
-        user32.SetParent(child_hwnd, parent_hwnd)
-
-        # 3. Paksa redraw & posisikan tepat di (0, 0) memenuhi panel kanan
-        w = max(10, int(width))
-        h = max(10, int(height))
+        res = user32.SetParent(child_hwnd, parent_hwnd)
         user32.SetWindowPos(
             child_hwnd, 0, 0, 0, w, h,
             SWP_NOZORDER | SWP_FRAMECHANGED
         )
         user32.MoveWindow(child_hwnd, 0, 0, w, h, True)
         user32.ShowWindow(child_hwnd, 5)  # SW_SHOW
-        return True
+        return res != 0
     except Exception:
         return False
 
@@ -637,16 +634,22 @@ class RestartWinApp:
         self._resize_job = self.root.after(80, self.render)
 
     # --------------------------------------------------------
-    # FOKUS OTOMATIS
+    # FOKUS OTOMATIS (WIN32 LEVEL)
     # --------------------------------------------------------
 
     def focus_quick(self):
         try:
             if self.settings_win is not None and self.settings_win.winfo_exists():
                 return
-            self.quick_entry.focus_set()
+            if os.name == "nt":
+                user32 = ctypes.windll.user32
+                root_hwnd = user32.GetParent(self.root.winfo_id()) or self.root.winfo_id()
+                user32.ShowWindow(root_hwnd, 5)  # SW_SHOW
+                user32.SetForegroundWindow(root_hwnd)
+            self.root.lift()
+            self.quick_entry.focus_force()
             self.quick_entry.icursor(tk.END)
-        except tk.TclError:
+        except Exception:
             pass
 
     def _on_root_focus(self, event):
@@ -885,6 +888,10 @@ class RestartWinApp:
                             text="Gagal menempelkan jendela VNC (pastikan host aktif / password benar).",
                             fg=ACCENT_ROSE
                         )
+
+                    # Tarik fokus ketikan kembali ke kolom input Quick Command
+                    self.root.after(150, self.focus_quick)
+                    self.root.after(500, self.focus_quick)
 
                 self.root.after(0, finalize)
 
