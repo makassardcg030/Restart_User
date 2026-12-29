@@ -26,7 +26,8 @@ DB_DEFAULTS = {
 
 VNC_DEFAULTS = {
     "exe_path": "",
-    "password": "",
+    "password_dpd": "",
+    "password_dcp": "",
     "port": 5900,
 }
 
@@ -816,6 +817,13 @@ class RestartWinApp:
             json.dump(rows, f, indent=2)
         self.manual_zones = rows
 
+    def _active_tipe(self):
+        return SECTIONS[self.current_tab][1]
+
+    def _vnc_password_for(self, tipe):
+        key = "password_dcp" if tipe == "P_MAP" else "password_dpd"
+        return self.vnc_config.get(key, "")
+
     def read_vnc_config(self):
         try:
             with open(self.vnc_file, "r", encoding="utf-8") as f:
@@ -823,7 +831,8 @@ class RestartWinApp:
             if isinstance(cfg, dict):
                 return {
                     "exe_path": str(cfg.get("exe_path", "")).strip(),
-                    "password": str(cfg.get("password", "")),
+                    "password_dpd": str(cfg.get("password_dpd", cfg.get("password", ""))),
+                    "password_dcp": str(cfg.get("password_dcp", cfg.get("password", ""))),
                     "port": int(cfg.get("port", 5900) or 5900),
                 }
         except Exception:
@@ -895,7 +904,9 @@ class RestartWinApp:
                 "-notoolbar",
                 "-autoscaling",
             ]
-            vnc_pass = self.vnc_config.get("password", "")
+            pw_tipe = self._active_tipe()
+            self.vnc_active_pw_tipe = pw_tipe
+            vnc_pass = self._vnc_password_for(pw_tipe)
             if vnc_pass:
                 cmd.extend(["-password", vnc_pass])
 
@@ -966,10 +977,11 @@ class RestartWinApp:
     def _open_active_vnc_external(self):
         name, ip = self.vnc_active_target
         if ip:
-            self.open_ultravnc_external(name, ip)
+            self.open_ultravnc_external(name, ip, getattr(self, "vnc_active_pw_tipe", None))
 
-    def open_ultravnc_external(self, name, ip):
+    def open_ultravnc_external(self, name, ip, pw_tipe=None):
         """Klik kanan: membuka UltraVNC interaktif (Full Control) di jendela terpisah."""
+        pw_tipe = pw_tipe or self._active_tipe()
         exe_path = self._resolve_vnc_exe()
         if not exe_path:
             msg = (
@@ -983,7 +995,7 @@ class RestartWinApp:
 
         target = self._format_vnc_target(ip)
         cmd = [exe_path, "-connect", target]
-        vnc_pass = self.vnc_config.get("password", "")
+        vnc_pass = self._vnc_password_for(pw_tipe)
         if vnc_pass:
             cmd.extend(["-password", vnc_pass])
 
@@ -1248,9 +1260,13 @@ class RestartWinApp:
         ent_vnc_path.bind("<KeyRelease>", lambda e: update_vnc_status())
         update_vnc_status()
 
-        ent_vnc_pass = make_field(
-            vnc_frame, "Password UltraVNC", vnc_cur.get("password", ""),
-            secret=True, hint="Otomatis dikirim ke UltraVNC saat embedded View Only maupun klik kanan."
+        ent_vnc_pass_dpd = make_field(
+            vnc_frame, "Password UltraVNC — DPD", vnc_cur.get("password_dpd", ""),
+            secret=True, hint="Dipakai untuk tab RESTART dan REOPEN DPD."
+        )
+        ent_vnc_pass_dcp = make_field(
+            vnc_frame, "Password UltraVNC — DCP", vnc_cur.get("password_dcp", ""),
+            secret=True, hint="Dipakai untuk tab DCP."
         )
 
         show_pass_var = tk.BooleanVar(value=False)
@@ -1259,7 +1275,7 @@ class RestartWinApp:
             bg=BG_SURFACE, fg=TEXT_SECONDARY, selectcolor=BG_SURFACE_2,
             activebackground=BG_SURFACE, activeforeground=TEXT_PRIMARY,
             font=("Segoe UI", 8),
-            command=lambda: ent_vnc_pass.config(show="" if show_pass_var.get() else "*")
+            command=lambda: [w.config(show="" if show_pass_var.get() else "*") for w in (ent_vnc_pass_dpd, ent_vnc_pass_dcp)]
         ).pack(anchor="w", pady=(2, 4))
 
         ent_vnc_port = make_field(
@@ -1336,7 +1352,8 @@ class RestartWinApp:
                     "manual_zones": temp_manual,
                     "vnc_config": {
                         "exe_path": ent_vnc_path.get().strip(),
-                        "password": ent_vnc_pass.get(),
+                        "password_dpd": ent_vnc_pass_dpd.get(),
+                        "password_dcp": ent_vnc_pass_dcp.get(),
                         "port": v_port,
                     },
                 }
@@ -1376,8 +1393,11 @@ class RestartWinApp:
                 if isinstance(imp_vnc, dict):
                     ent_vnc_path.delete(0, tk.END)
                     ent_vnc_path.insert(0, str(imp_vnc.get("exe_path", "")))
-                    ent_vnc_pass.delete(0, tk.END)
-                    ent_vnc_pass.insert(0, str(imp_vnc.get("password", "")))
+                    legacy_pw = str(imp_vnc.get("password", ""))
+                    ent_vnc_pass_dpd.delete(0, tk.END)
+                    ent_vnc_pass_dpd.insert(0, str(imp_vnc.get("password_dpd", legacy_pw)))
+                    ent_vnc_pass_dcp.delete(0, tk.END)
+                    ent_vnc_pass_dcp.insert(0, str(imp_vnc.get("password_dcp", legacy_pw)))
                     ent_vnc_port.delete(0, tk.END)
                     ent_vnc_port.insert(0, str(imp_vnc.get("port", 5900)))
                     update_vnc_status()
@@ -1410,7 +1430,8 @@ class RestartWinApp:
                 return
             self.save_vnc_config({
                 "exe_path": ent_vnc_path.get().strip(),
-                "password": ent_vnc_pass.get(),
+                "password_dpd": ent_vnc_pass_dpd.get(),
+                "password_dcp": ent_vnc_pass_dcp.get(),
                 "port": v_port,
             })
             if mode_var.get() == "db":
