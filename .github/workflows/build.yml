@@ -1,4 +1,4 @@
-name: Build Windows 32-bit EXE
+name: Build Windows 32-bit EXE & ZIP
 
 on:
   push:
@@ -24,7 +24,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install pymysql pyinstaller pillow
 
-      - name: Siapkan icon2.ico (Gunakan yang ada atau buat default)
+      - name: Syntax check
+        run: python -m py_compile restart_win.py
+
+      - name: Siapkan icon2.ico
         run: |
           python -c "
           import os
@@ -32,21 +35,27 @@ jobs:
               from PIL import Image, ImageDraw
               img = Image.new('RGBA', (256, 256), (0, 0, 0, 0))
               draw = ImageDraw.Draw(img)
-              draw.rounded_rectangle([16, 16, 240, 240], radius=56, fill='#217AC7')
+              draw.rounded_rectangle([16, 16, 240, 240], radius=56, fill='#2B88D8')
               draw.ellipse([64, 64, 192, 192], outline='#FFFFFF', width=22)
-              draw.polygon([(145, 36), (195, 76), (145, 112)], fill='#1F9966')
+              draw.polygon([(145, 36), (195, 76), (145, 112)], fill='#10A37F')
               img.save('icon2.ico', format='ICO', sizes=[(256, 256), (128, 128), (64, 64), (32, 32), (16, 16)])
-              print('Ikon default icon2.ico berhasil dibuat.')
-          else:
-              print('Menggunakan icon2.ico dari repository.')
           "
 
-      - name: Build EXE dengan PyInstaller dan Ikon
+      - name: Build EXE dengan PyInstaller
         run: |
           pyinstaller --onefile --noconsole --icon="icon2.ico" --add-data "icon2.ico;." --name "RestartDPD" restart_win.py
 
-      - name: Upload hasil build (.exe)
+      - name: Kemas ZIP final
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path package | Out-Null
+          Copy-Item dist\RestartDPD.exe package\
+          if (Test-Path README.md) { Copy-Item README.md package\ }
+          if (Test-Path CHANGELOG.md) { Copy-Item CHANGELOG.md package\ }
+          Compress-Archive -Path package\* -DestinationPath RestartDPD-Redesigned-Windows.zip -Force
+
+      - name: Upload hasil build (ZIP)
         uses: actions/upload-artifact@v4
         with:
-          name: RestartDPD-Windows-32bit
-          path: dist/RestartDPD.exe
+          name: RestartDPD-Redesigned-Windows
+          path: RestartDPD-Redesigned-Windows.zip
