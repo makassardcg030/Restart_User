@@ -91,8 +91,10 @@ pyinstaller --onefile --windowed restart_win.py
 
 Jika ada file ikon, tambahkan opsi `--icon` dan `--add-data` sesuai kebutuhan.
 
+# PENTING!!!
+
 Restart DPD dan DCP untuk windows yang digunakan pada komputer admin support
-Untuk di DPD dan DPD jalankan program client yang bisa diambil di https://github.com/makassardcg030-sketch/ClientRestart
+Untuk di DPD dan DCP jalankan program client yang bisa diambil di https://github.com/makassardcg030-sketch/ClientRestart
 setting di client:
   klik kanan di tray kanan bawah (lingkaran hijau)
   tentukan file PGDCNewPicking.exe lalu save agar close program bisa bekerja
