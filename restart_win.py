@@ -160,20 +160,25 @@ def embed_window(child_hwnd, parent_hwnd, width, height):
         return False
     try:
         user32 = ctypes.windll.user32
-        user32.SetParent(child_hwnd, parent_hwnd)
 
-        # Hapus seluruh style jendela luar (caption, border, frame, menu)
+        # 1. Hapus style jendela luar (border, title bar, minimize/maximize) TERLEBIH DAHULU
         style = user32.GetWindowLongW(child_hwnd, GWL_STYLE)
         style &= ~(WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)
         style |= WS_CHILD | WS_VISIBLE
         user32.SetWindowLongW(child_hwnd, GWL_STYLE, style)
 
-        # Paksa Windows menerapkan perubahan style & ukuran
+        # 2. Tempelkan ke dalam parent_hwnd (vnc_host_frame)
+        user32.SetParent(child_hwnd, parent_hwnd)
+
+        # 3. Paksa redraw & posisikan tepat di (0, 0) memenuhi panel kanan
+        w = max(10, int(width))
+        h = max(10, int(height))
         user32.SetWindowPos(
-            child_hwnd, 0, 0, 0, max(10, int(width)), max(10, int(height)),
+            child_hwnd, 0, 0, 0, w, h,
             SWP_NOZORDER | SWP_FRAMECHANGED
         )
-        user32.MoveWindow(child_hwnd, 0, 0, max(10, int(width)), max(10, int(height)), True)
+        user32.MoveWindow(child_hwnd, 0, 0, w, h, True)
+        user32.ShowWindow(child_hwnd, 5)  # SW_SHOW
         return True
     except Exception:
         return False
