@@ -1,3 +1,4 @@
+import ctypes
 import json
 import math
 import os
@@ -6,6 +7,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
@@ -39,6 +41,7 @@ DB_TIMEOUT = 5
 CLIENT_PORT = 5005
 SOCKET_TIMEOUT = 2
 CONFIRM_BEFORE_SEND = False
+VNC_DEBUG = False  # True: tulis kandidat jendela VNC ke vnc_debug.log
 
 # ============================================================
 # MODERN FLUENT DESIGN TOKENS (OBSIDIAN & GLASS SLATE)
@@ -74,6 +77,19 @@ SECTIONS = [
     ("REOPEN DPD", "REOPEN", lambda z: "RESTART_PROGRAM", lambda z: z, "REOPEN", ACCENT_AMBER, ACCENT_AMBER_DARK),
 ]
 
+# Win32 Constants untuk Embed Window (SetParent)
+GWL_STYLE = -16
+WS_CHILD = 0x40000000
+WS_VISIBLE = 0x10000000
+WS_CAPTION = 0x00C00000
+WS_THICKFRAME = 0x00040000
+WS_BORDER = 0x00800000
+WS_MINIMIZEBOX = 0x00020000
+WS_MAXIMIZEBOX = 0x00010000
+WS_SYSMENU = 0x00080000
+SWP_NOZORDER = 0x0004
+SWP_FRAMECHANGED = 0x0020
+
 
 def get_app_dir():
     """Mendapatkan direktori tempat script atau .exe berada (Portabel)."""
@@ -108,7 +124,130 @@ def detect_ultravnc_path():
 
 
 # ============================================================
-# FUNGSI DATABASE & FORMAT DATA (TIDAK DIUBAH)
+# WIN32 HELPER UNTUK EMBED ULTRAVNC KE DALAM TKINTER
+# ============================================================
+
+def _win_text(hwnd):
+    user32 = ctypes.windll.user32
+    n = user32.GetWindowTextLengthW(hwnd)
+    buf = ctypes.create_unicode_buffer(n + 1)
+    user32.GetWindowTextW(hwnd, buf, n + 1)
+    return buf.value
+
+
+def _win_class(hwnd):
+    buf = ctypes.create_unicode_buffer(256)
+    ctypes.windll.user32.GetClassNameW(hwnd, buf, 256)
+    return buf.value
+
+
+def is_window(hwnd):
+    if os.name != "nt" or not hwnd:
+        return False
+    return bool(ctypes.windll.user32.IsWindow(hwnd))
+
+
+def list_vnc_windows(pid, host_hint=""):
+    """Mengumpulkan semua jendela top-level yang tampak milik proses viewer,
+    atau yang judulnya memuat IP target."""
+    if os.name != "nt":
+        return []
+    user32 = ctypes.windll.user32
+    found = []
+    host_l = (host_hint or "").lower()
+    EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def callback(hwnd, _lparam):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        proc_id = ctypes.c_ulong()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(proc_id))
+        title = _win_text(hwnd)
+        host_match = bool(host_l) and host_l in title.lower()
+        if proc_id.value != pid and not host_match:
+            return True
+        rect = (ctypes.c_long * 4)()
+        user32.GetWindowRect(hwnd, rect)
+        found.append({
+            "hwnd": hwnd,
+            "title": title,
+            "cls": _win_class(hwnd),
+            "w": rect[2] - rect[0],
+            "h": rect[3] - rect[1],
+            "host_match": host_match,
+            # Dialog "Connecting..." UltraVNC bukan jendela sesi, jangan ditempel
+            "connecting": "connect" in title.lower(),
+        })
+        return True
+
+    user32.EnumWindows(EnumWindowsProc(callback), 0)
+    return found
+
+
+def pick_session_window(cands):
+    """Memilih jendela sesi VNC: bukan dialog Connecting, ukuran wajar,
+    judul memuat IP target lebih diutamakan, lalu yang paling besar."""
+    good = [c for c in cands if not c["connecting"] and c["w"] > 120 and c["h"] > 100]
+    if not good:
+        return None
+    good.sort(key=lambda c: (c["host_match"], c["w"] * c["h"]), reverse=True)
+    top = good[0]
+    return top["hwnd"], (top["host_match"], top["w"] * top["h"])
+
+
+def log_vnc_candidates(cands):
+    """Menulis daftar jendela kandidat ke vnc_debug.log (untuk diagnosa)."""
+    try:
+        path = os.path.join(get_app_dir(), "vnc_debug.log")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("\n[{}]\n".format(datetime.now().strftime("%H:%M:%S")))
+            for c in cands:
+                f.write("  hwnd={} {}x{} cls={!r} title={!r}\n".format(
+                    c["hwnd"], c["w"], c["h"], c["cls"], c["title"]))
+    except Exception:
+        pass
+
+
+def embed_window(child_hwnd, parent_hwnd, width, height):
+    """Menempelkan jendela UltraVNC ke dalam frame Tkinter tanpa border & title bar."""
+    if os.name != "nt":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        w = max(10, int(width))
+        h = max(10, int(height))
+
+        # Lepas dari top-level terlebih dahulu, lalu ubah ke WS_CHILD
+        style = user32.GetWindowLongW(child_hwnd, GWL_STYLE)
+        style &= ~(WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)
+        style |= WS_CHILD | WS_VISIBLE
+        user32.SetWindowLongW(child_hwnd, GWL_STYLE, style)
+
+        res = user32.SetParent(child_hwnd, parent_hwnd)
+        user32.SetWindowPos(
+            child_hwnd, 0, 0, 0, w, h,
+            SWP_NOZORDER | SWP_FRAMECHANGED
+        )
+        user32.MoveWindow(child_hwnd, 0, 0, w, h, True)
+        user32.ShowWindow(child_hwnd, 5)  # SW_SHOW
+        return res != 0
+    except Exception:
+        return False
+
+
+def resize_embedded_window(child_hwnd, width, height):
+    if os.name != "nt" or not child_hwnd:
+        return
+    try:
+        user32 = ctypes.windll.user32
+        if user32.IsWindow(child_hwnd):
+            user32.MoveWindow(child_hwnd, 0, 0, max(10, int(width)), max(10, int(height)), True)
+    except Exception:
+        pass
+
+
+# ============================================================
+# FUNGSI DATABASE & FORMAT DATA
 # ============================================================
 
 def zona_sort_key(z):
@@ -149,7 +288,7 @@ def fetch_zones_from_db(cfg):
 
 
 # ============================================================
-# SOCKET CLIENT (TIDAK DIUBAH)
+# SOCKET CLIENT
 # ============================================================
 
 def send_command(ip, command):
@@ -177,7 +316,6 @@ def send_command(ip, command):
 # ============================================================
 
 def draw_rounded_rect(canvas, x1, y1, x2, y2, r, **kwargs):
-    """Menggambar persegi panjang sudut membulat halus pada Canvas Tkinter."""
     r = max(0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
     points = [
         x1 + r, y1,
@@ -197,7 +335,6 @@ def draw_rounded_rect(canvas, x1, y1, x2, y2, r, **kwargs):
 
 
 class PillButton(tk.Canvas):
-    """Tombol modern sudut membulat dengan efek hover & klik halus."""
     def __init__(self, parent, text, bg_color, hover_color, fg_color=TEXT_PRIMARY,
                  border_color=None, width=92, height=30, radius=8, font_size=8, command=None):
         parent_bg = parent.cget("bg")
@@ -219,13 +356,6 @@ class PillButton(tk.Canvas):
         self.bind("<Enter>", self._on_enter)
         self.bind("<Leave>", self._on_leave)
         self.bind("<ButtonRelease-1>", self._on_click)
-        self._redraw()
-
-    def set_colors(self, bg_color, hover_color, fg_color=TEXT_PRIMARY, border_color=None):
-        self.bg_color = bg_color
-        self.hover_color = hover_color
-        self.fg_color = fg_color
-        self.border_color = border_color or bg_color
         self._redraw()
 
     def _redraw(self):
@@ -260,8 +390,8 @@ class RestartWinApp:
     def __init__(self, root):
         self.root = root
         self.root.title("Restart DPD & DCP Control Center")
-        self.root.geometry("640x700")
-        self.root.minsize(460, 480)
+        self.root.geometry("680x700")
+        self.root.minsize(480, 480)
         self.root.configure(bg=BG_ROOT)
 
         self.set_window_icon(self.root)
@@ -271,6 +401,13 @@ class RestartWinApp:
         self.busy = False
         self.settings_win = None
         self._resize_job = None
+
+        # State Embedded UltraVNC
+        self.vnc_proc = None
+        self.vnc_hwnd = None
+        self.vnc_panel_visible = False
+        self.vnc_active_target = ("", "")  # (name, ip)
+        self._vnc_session_id = 0
 
         app_dir = get_app_dir()
         self.cache_file = os.path.join(app_dir, "zones_cache.json")
@@ -287,8 +424,13 @@ class RestartWinApp:
         self.setup_styles()
         self.build_ui()
 
+        self.root.protocol("WM_DELETE_WINDOW", self.on_app_close)
         self.root.update_idletasks()
         self.root.after(200, self.load_zones)
+
+    def on_app_close(self):
+        self.close_embedded_vnc(hide_panel=False)
+        self.root.destroy()
 
     def set_window_icon(self, win):
         ico_path = get_resource_path("icon2.ico")
@@ -304,30 +446,88 @@ class RestartWinApp:
         style.configure("TCombobox", fieldbackground=BG_SURFACE_2, background=ACCENT_BLUE, foreground=TEXT_PRIMARY)
 
     # --------------------------------------------------------
-    # BANGUN ANTARMUKA MODERN
+    # BANGUN ANTARMUKA MODERN + SPLIT 30% CONTROL / 70% VNC
     # --------------------------------------------------------
 
     def build_ui(self):
+        # Root Split Container (Horizontal: Left=30%, Right=70% saat VNC aktif)
+        self.split_root = tk.Frame(self.root, bg=BG_ROOT)
+        self.split_root.pack(fill="both", expand=True)
+
+        # Panel Kiri: Restart Control
+        self.left_pane = tk.Frame(self.split_root, bg=BG_ROOT)
+        self.left_pane.place(relx=0.0, rely=0.0, relwidth=1.0, relheight=1.0)
+
+        # Panel Kanan: Embedded UltraVNC View Only (tersembunyi saat awal)
+        self.right_pane = tk.Frame(
+            self.split_root, bg=BG_SURFACE,
+            highlightbackground=BORDER_SUBTLE, highlightthickness=1
+        )
+
+        # --- BANGUN ISI PANEL KANAN (VNC HEADER + HOST FRAME) ---
+        vnc_hdr = tk.Frame(self.right_pane, bg=BG_SURFACE, padx=10, pady=6)
+        vnc_hdr.pack(fill="x")
+
+        tk.Label(
+            vnc_hdr, text="\u25cf", font=("Segoe UI", 9, "bold"),
+            bg=BG_SURFACE, fg=ACCENT_EMERALD
+        ).pack(side="left", padx=(0, 6))
+
+        self.vnc_title_lbl = tk.Label(
+            vnc_hdr, text="ULTRAVNC VIEW ONLY", font=("Segoe UI", 9, "bold"),
+            bg=BG_SURFACE, fg=TEXT_PRIMARY, anchor="w"
+        )
+        self.vnc_title_lbl.pack(side="left")
+
+        tk.Label(
+            vnc_hdr, text="VIEW ONLY", font=("Segoe UI", 7, "bold"),
+            bg=ACCENT_AMBER_DARK, fg=ACCENT_AMBER, padx=6, pady=2
+        ).pack(side="left", padx=(8, 0))
+
+        PillButton(
+            vnc_hdr, text="\u2715 Tutup", bg_color=ACCENT_ROSE_DARK, hover_color=ACCENT_ROSE,
+            fg_color=TEXT_PRIMARY, border_color=ACCENT_ROSE, width=66, height=24, radius=6, font_size=7,
+            command=lambda: self.close_embedded_vnc(hide_panel=True)
+        ).pack(side="right", padx=(4, 0))
+
+        PillButton(
+            vnc_hdr, text="\u2197 Full Control", bg_color=BG_SURFACE_2, hover_color=BG_TILE_HOVER,
+            fg_color=TEXT_PRIMARY, border_color=BORDER_SUBTLE, width=88, height=24, radius=6, font_size=7,
+            command=self._open_active_vnc_external
+        ).pack(side="right")
+
+        self.vnc_status_lbl = tk.Label(
+            self.right_pane, text="Menunggu koneksi UltraVNC...",
+            font=("Consolas", 8), bg=BG_SURFACE_2, fg=TEXT_SECONDARY, anchor="w", padx=10, pady=3
+        )
+        self.vnc_status_lbl.pack(fill="x")
+
+        # Frame tempat jendela vncviewer.exe ditempelkan via Win32 SetParent
+        self.vnc_host_frame = tk.Frame(self.right_pane, bg="#000000")
+        self.vnc_host_frame.pack(fill="both", expand=True)
+        self.vnc_host_frame.bind("<Configure>", self._on_vnc_host_resize)
+
+        # --- BANGUN ISI PANEL KIRI (RESTART CONTROL) ---
         # 1. TOP COMMAND HEADER
-        top_bar = tk.Frame(self.root, bg=BG_ROOT)
-        top_bar.pack(fill="x", padx=12, pady=(10, 4))
+        top_bar = tk.Frame(self.left_pane, bg=BG_ROOT)
+        top_bar.pack(fill="x", padx=10, pady=(10, 4))
 
         brand_wrap = tk.Frame(top_bar, bg=BG_ROOT)
         brand_wrap.pack(side="left")
 
-        icon_badge = tk.Canvas(brand_wrap, width=28, height=28, bg=BG_ROOT, highlightthickness=0)
-        icon_badge.pack(side="left", padx=(0, 8))
-        draw_rounded_rect(icon_badge, 1, 1, 27, 27, 7, fill=ACCENT_BLUE_DARK, outline=ACCENT_BLUE, width=1)
-        icon_badge.create_text(14, 14, text="\u27f3", fill=ACCENT_BLUE, font=("Segoe UI", 12, "bold"))
+        icon_badge = tk.Canvas(brand_wrap, width=26, height=26, bg=BG_ROOT, highlightthickness=0)
+        icon_badge.pack(side="left", padx=(0, 7))
+        draw_rounded_rect(icon_badge, 1, 1, 25, 25, 7, fill=ACCENT_BLUE_DARK, outline=ACCENT_BLUE, width=1)
+        icon_badge.create_text(13, 13, text="\u27f3", fill=ACCENT_BLUE, font=("Segoe UI", 11, "bold"))
 
         title_stack = tk.Frame(brand_wrap, bg=BG_ROOT)
         title_stack.pack(side="left")
         tk.Label(
-            title_stack, text="RESTART CONTROL", font=("Segoe UI", 12, "bold"),
+            title_stack, text="RESTART CONTROL", font=("Segoe UI", 11, "bold"),
             bg=BG_ROOT, fg=TEXT_PRIMARY, anchor="w"
         ).pack(anchor="w")
         tk.Label(
-            title_stack, text="DPD & DCP Operations Console", font=("Segoe UI", 7),
+            title_stack, text="DPD & DCP Console", font=("Segoe UI", 7),
             bg=BG_ROOT, fg=TEXT_SECONDARY, anchor="w"
         ).pack(anchor="w")
 
@@ -336,40 +536,40 @@ class RestartWinApp:
 
         self.conn_pill = tk.Label(
             right_tools, text="\u25cf READY", font=("Segoe UI", 7, "bold"),
-            bg=BG_SURFACE_2, fg=ACCENT_EMERALD, padx=9, pady=4
+            bg=BG_SURFACE_2, fg=ACCENT_EMERALD, padx=7, pady=3
         )
-        self.conn_pill.pack(side="left", padx=(0, 6))
+        self.conn_pill.pack(side="left", padx=(0, 5))
 
         PillButton(
-            right_tools, text="\u2699 Setting", bg_color=BG_SURFACE_2, hover_color=BG_TILE_HOVER,
-            fg_color=TEXT_PRIMARY, border_color=BORDER_SUBTLE, width=78, height=28, radius=7,
+            right_tools, text="\u2699", bg_color=BG_SURFACE_2, hover_color=BG_TILE_HOVER,
+            fg_color=TEXT_PRIMARY, border_color=BORDER_SUBTLE, width=30, height=26, radius=7, font_size=9,
             command=self.open_settings
-        ).pack(side="left", padx=(0, 5))
+        ).pack(side="left", padx=(0, 4))
 
         PillButton(
             right_tools, text="\u21bb Refresh", bg_color=ACCENT_BLUE, hover_color="#2563EB",
-            fg_color=TEXT_PRIMARY, border_color=ACCENT_BLUE, width=80, height=28, radius=7,
+            fg_color=TEXT_PRIMARY, border_color=ACCENT_BLUE, width=72, height=26, radius=7, font_size=7,
             command=self.load_zones
         ).pack(side="left")
 
         # 2. SPOTLIGHT QUICK COMMAND BAR + INLINE LEGEND
         cmd_shell = tk.Frame(
-            self.root, bg=BG_SURFACE, padx=10, pady=8,
+            self.left_pane, bg=BG_SURFACE, padx=8, pady=7,
             highlightbackground=BORDER_SUBTLE, highlightthickness=1
         )
-        cmd_shell.pack(fill="x", padx=12, pady=4)
+        cmd_shell.pack(fill="x", padx=10, pady=4)
 
         cmd_top = tk.Frame(cmd_shell, bg=BG_SURFACE)
         cmd_top.pack(fill="x")
 
         tk.Label(
-            cmd_top, text="\u26a1", font=("Segoe UI", 11),
+            cmd_top, text="\u26a1", font=("Segoe UI", 10),
             bg=BG_SURFACE, fg=ACCENT_AMBER
-        ).pack(side="left", padx=(0, 6))
+        ).pack(side="left", padx=(0, 5))
 
         self.quick_var = tk.StringVar()
         self.quick_entry = tk.Entry(
-            cmd_top, textvariable=self.quick_var, font=("Consolas", 12, "bold"),
+            cmd_top, textvariable=self.quick_var, font=("Consolas", 11, "bold"),
             bg=BG_SURFACE_2, fg=TEXT_PRIMARY, insertbackground=ACCENT_EMERALD,
             bd=0, relief="flat", highlightthickness=1,
             highlightbackground=BORDER_SUBTLE, highlightcolor=ACCENT_BLUE
@@ -378,46 +578,46 @@ class RestartWinApp:
         self.quick_entry.bind("<Return>", lambda e: self.process_quick_input())
         self.quick_entry.bind("<KP_Enter>", lambda e: self.process_quick_input())
 
-        chips_wrap = tk.Frame(cmd_top, bg=BG_SURFACE)
-        chips_wrap.pack(side="left", padx=(6, 0))
+        legend = tk.Frame(cmd_shell, bg=BG_SURFACE)
+        legend.pack(fill="x", pady=(5, 0))
         for code, desc, fg_c, bg_c in (
             ("1", "Restart", ACCENT_BLUE, ACCENT_BLUE_DARK),
             ("C1", "Reopen", ACCENT_AMBER, ACCENT_AMBER_DARK),
             ("P1", "DCP", ACCENT_EMERALD, ACCENT_EMERALD_DARK),
         ):
-            chip = tk.Frame(chips_wrap, bg=bg_c, padx=6, pady=3)
-            chip.pack(side="left", padx=(3, 0))
-            tk.Label(chip, text=code, font=("Consolas", 8, "bold"), bg=bg_c, fg=fg_c).pack(side="left")
+            chip = tk.Frame(legend, bg=bg_c, padx=5, pady=2)
+            chip.pack(side="left", padx=(0, 4))
+            tk.Label(chip, text=code, font=("Consolas", 7, "bold"), bg=bg_c, fg=fg_c).pack(side="left")
             tk.Label(chip, text=" " + desc, font=("Segoe UI", 7), bg=bg_c, fg=TEXT_PRIMARY).pack(side="left")
 
         # 3. COMPACT WARNING BANNER
         warn_bar = tk.Frame(
-            self.root, bg=WARN_BG, padx=8, pady=4,
+            self.left_pane, bg=WARN_BG, padx=7, pady=4,
             highlightbackground=WARN_BORDER, highlightthickness=1
         )
-        warn_bar.pack(fill="x", padx=12, pady=3)
+        warn_bar.pack(fill="x", padx=10, pady=3)
         warn_lbl = tk.Label(
             warn_bar,
-            text="\u26a0 JIKA GAGAL: Sedang proses Restart. Jangan klik ulang atau ketik C1 (cukup 1x).  |  Klik kanan zona = UltraVNC",
-            font=("Segoe UI", 8, "bold"), bg=WARN_BG, fg=WARN_TEXT,
+            text="\u26a0 JIKA GAGAL: Sedang Restart. Jangan klik ulang.  |  Klik kanan = Full VNC",
+            font=("Segoe UI", 7, "bold"), bg=WARN_BG, fg=WARN_TEXT,
             anchor="w", justify="left"
         )
         warn_lbl.pack(fill="x")
-        warn_bar.bind("<Configure>", lambda e: warn_lbl.config(wraplength=max(220, e.width - 20)))
+        warn_bar.bind("<Configure>", lambda e: warn_lbl.config(wraplength=max(180, e.width - 16)))
 
         # 4. SEGMENTED PILL TAB SWITCHER
         seg_outer = tk.Frame(
-            self.root, bg=BG_SURFACE, padx=4, pady=4,
+            self.left_pane, bg=BG_SURFACE, padx=3, pady=3,
             highlightbackground=BORDER_SUBTLE, highlightthickness=1
         )
-        seg_outer.pack(fill="x", padx=12, pady=(4, 2))
+        seg_outer.pack(fill="x", padx=10, pady=(4, 2))
 
         self.tab_buttons = []
         for idx, sec in enumerate(SECTIONS):
             seg_outer.columnconfigure(idx, weight=1, uniform="seg_tab")
             is_active = (idx == 0)
             btn = tk.Button(
-                seg_outer, text=sec[0], font=("Segoe UI", 9, "bold"),
+                seg_outer, text=sec[0], font=("Segoe UI", 8, "bold"),
                 bg=sec[5] if is_active else BG_SURFACE,
                 fg=TEXT_PRIMARY if is_active else TEXT_SECONDARY,
                 activebackground=sec[5], activeforeground=TEXT_PRIMARY,
@@ -431,28 +631,28 @@ class RestartWinApp:
 
         # 5. BOTTOM TELEMETRY / STATUS BAR
         status_bar = tk.Frame(
-            self.root, bg=BG_SURFACE, padx=10, pady=5,
+            self.left_pane, bg=BG_SURFACE, padx=8, pady=5,
             highlightbackground=BORDER_SUBTLE, highlightthickness=1
         )
-        status_bar.pack(side="bottom", fill="x", padx=12, pady=(3, 10))
+        status_bar.pack(side="bottom", fill="x", padx=10, pady=(3, 10))
 
         self.status_label = tk.Label(
-            status_bar, text="Menunggu data zona...", font=("Consolas", 8),
+            status_bar, text="Menunggu data zona...", font=("Consolas", 7),
             bg=BG_SURFACE, fg=TEXT_PRIMARY, anchor="w"
         )
         self.status_label.pack(side="left", fill="x", expand=True)
 
         self.count_label = tk.Label(
             status_bar, text="0 ZONA", font=("Segoe UI", 7, "bold"),
-            bg=BG_SURFACE_2, fg=TEXT_SECONDARY, padx=7, pady=1
+            bg=BG_SURFACE_2, fg=TEXT_SECONDARY, padx=6, pady=1
         )
-        self.count_label.pack(side="right", padx=(6, 0))
+        self.count_label.pack(side="right", padx=(4, 0))
 
         # 6. MAIN ZONE GRID CANVAS (100% FIT DALAM 1 LAYAR, TANPA SCROLL)
         self.grid_canvas = tk.Canvas(
-            self.root, bg=BG_ROOT, highlightthickness=0, bd=0
+            self.left_pane, bg=BG_ROOT, highlightthickness=0, bd=0
         )
-        self.grid_canvas.pack(fill="both", expand=True, padx=10, pady=3)
+        self.grid_canvas.pack(fill="both", expand=True, padx=8, pady=3)
         self.grid_canvas.bind("<Configure>", self._on_grid_resize)
 
         # 7. AUTO-FOCUS KE QUICK COMMAND
@@ -460,22 +660,50 @@ class RestartWinApp:
         self.root.bind_all("<ButtonRelease-1>", self._on_any_click, add="+")
         self.root.after(100, self.focus_quick)
 
+    def _apply_split_layout(self, show_vnc):
+        """Mengatur proporsi 30% Restart Control (kiri) dan 70% VNC View (kanan)."""
+        self.vnc_panel_visible = show_vnc
+        if show_vnc:
+            self.left_pane.place(relx=0.0, rely=0.0, relwidth=0.30, relheight=1.0)
+            self.right_pane.place(relx=0.30, rely=0.0, relwidth=0.70, relheight=1.0)
+            # Jika jendela terlalu sempit, otomatis maximize agar proporsi 30/70 nyaman
+            if self.root.winfo_width() < 900:
+                try:
+                    self.root.state("zoomed")
+                except Exception:
+                    pass
+        else:
+            self.right_pane.place_forget()
+            self.left_pane.place(relx=0.0, rely=0.0, relwidth=1.0, relheight=1.0)
+        self.root.update_idletasks()
+        self.render()
+
+    def _on_vnc_host_resize(self, event):
+        if self.vnc_hwnd:
+            resize_embedded_window(self.vnc_hwnd, event.width, event.height)
+
     def _on_grid_resize(self, _event):
         if self._resize_job is not None:
             self.root.after_cancel(self._resize_job)
         self._resize_job = self.root.after(80, self.render)
 
     # --------------------------------------------------------
-    # FOKUS OTOMATIS
+    # FOKUS OTOMATIS (WIN32 LEVEL)
     # --------------------------------------------------------
 
     def focus_quick(self):
         try:
             if self.settings_win is not None and self.settings_win.winfo_exists():
                 return
-            self.quick_entry.focus_set()
+            if os.name == "nt":
+                user32 = ctypes.windll.user32
+                root_hwnd = user32.GetParent(self.root.winfo_id()) or self.root.winfo_id()
+                user32.ShowWindow(root_hwnd, 5)  # SW_SHOW
+                user32.SetForegroundWindow(root_hwnd)
+            self.root.lift()
+            self.quick_entry.focus_force()
             self.quick_entry.icursor(tk.END)
-        except tk.TclError:
+        except Exception:
             pass
 
     def _on_root_focus(self, event):
@@ -608,40 +836,161 @@ class RestartWinApp:
         self.vnc_config = cfg
 
     # --------------------------------------------------------
-    # EKSEKUSI ULTRAVNC (KLIK KANAN PADA ZONA)
+    # ULTRAVNC (EMBEDDED VIEW ONLY + EXTERNAL FULL CONTROL)
     # --------------------------------------------------------
 
-    def open_ultravnc(self, name, ip):
+    def _resolve_vnc_exe(self):
         exe_path = (self.vnc_config.get("exe_path") or "").strip()
-        if not exe_path or not os.path.isfile(exe_path):
-            auto_path = detect_ultravnc_path()
-            if auto_path:
-                exe_path = auto_path
-            else:
-                msg = (
-                    "File UltraVNC (vncviewer.exe) tidak ditemukan.\n\n"
-                    "Silakan atur lokasi UltraVNC.exe di menu Setting → tab UltraVNC."
-                )
-                self.set_status("[VNC GAGAL] Path UltraVNC belum diatur.")
-                messagebox.showwarning("UltraVNC Tidak Ditemukan", msg)
-                self.open_settings(initial_tab="vnc")
-                return
+        if exe_path and os.path.isfile(exe_path):
+            return exe_path
+        auto_path = detect_ultravnc_path()
+        return auto_path if auto_path else ""
 
-        vnc_pass = self.vnc_config.get("password", "")
+    def _format_vnc_target(self, ip):
         try:
             vnc_port = int(self.vnc_config.get("port", 5900) or 5900)
         except ValueError:
             vnc_port = 5900
+        return ip if ":" in ip or vnc_port == 5900 else "{}:{}".format(ip, vnc_port)
 
-        target = ip if ":" in ip or vnc_port == 5900 else "{}:{}".format(ip, vnc_port)
+    def close_embedded_vnc(self, hide_panel=True):
+        self._vnc_session_id += 1
+        self.vnc_hwnd = None
+        if self.vnc_proc is not None:
+            try:
+                if self.vnc_proc.poll() is None:
+                    self.vnc_proc.terminate()
+            except Exception:
+                pass
+            self.vnc_proc = None
+        if hide_panel and self.vnc_panel_visible:
+            self._apply_split_layout(False)
+
+    def open_embedded_vnc_viewonly(self, name, ip):
+        """Membuka UltraVNC di dalam aplikasi (SetParent) mode View Only. Tidak melempar error agar socket tetap jalan."""
+        try:
+            exe_path = self._resolve_vnc_exe()
+            if not exe_path:
+                self.vnc_status_lbl.config(text="UltraVNC belum ditemukan. Atur di Setting → UltraVNC.", fg=ACCENT_AMBER)
+                self.set_status("[VNC INFO] Path UltraVNC belum diatur, perintah socket tetap dikirim.")
+                return False
+
+            # Tutup sesi embedded sebelumnya
+            self.close_embedded_vnc(hide_panel=False)
+            self._vnc_session_id += 1
+            session_id = self._vnc_session_id
+
+            self.vnc_active_target = (name, ip)
+            target = self._format_vnc_target(ip)
+            self.vnc_title_lbl.config(text="{}  ({})".format(name, target))
+            self.vnc_status_lbl.config(text="Menghubungkan View Only ke {}...".format(target), fg=ACCENT_AMBER)
+
+            # Tampilkan layout split 30% Restart Control / 70% VNC
+            self._apply_split_layout(True)
+
+            cmd = [
+                exe_path,
+                "-connect", target,
+                "-viewonly",
+                "-notoolbar",
+                "-autoscaling",
+            ]
+            vnc_pass = self.vnc_config.get("password", "")
+            if vnc_pass:
+                cmd.extend(["-password", vnc_pass])
+
+            self.vnc_proc = subprocess.Popen(cmd, cwd=os.path.dirname(exe_path) or None)
+            pid = self.vnc_proc.pid
+            host_ip = ip
+
+            def attach_worker():
+                last_hwnd = None
+                last_score = None
+                last_sig = None
+                deadline = time.time() + 15  # batas tunggu jendela sesi (bukan dialog "Connecting")
+                while session_id == self._vnc_session_id:
+                    if self.vnc_proc is None or self.vnc_proc.poll() is not None:
+                        break
+
+                    cands = list_vnc_windows(pid, host_ip)
+                    if VNC_DEBUG:
+                        sig = tuple((c["hwnd"], c["title"], c["w"], c["h"]) for c in cands)
+                        if sig != last_sig:
+                            last_sig = sig
+                            log_vnc_candidates(cands)
+
+                    picked = pick_session_window(cands)
+                    if picked:
+                        hwnd, score = picked
+                        stale = not is_window(last_hwnd)
+                        if hwnd != last_hwnd and (stale or last_score is None or score > last_score):
+                            last_hwnd, last_score = hwnd, score
+                            self.root.after(0, lambda h=hwnd, s=session_id: self._embed_vnc_session(s, h))
+                    elif last_hwnd is None and time.time() > deadline:
+                        self.root.after(0, lambda s=session_id: self._vnc_embed_failed(s))
+                        break
+
+                    time.sleep(0.4)
+
+            threading.Thread(target=attach_worker, daemon=True).start()
+            return True
+        except Exception as e:
+            self.set_status("[VNC INFO] Gagal membuka VNC ({}), perintah socket tetap dikirim.".format(e))
+            return False
+
+    def _embed_vnc_session(self, session_id, hwnd):
+        if session_id != self._vnc_session_id:
+            return
+        parent_hwnd = self.vnc_host_frame.winfo_id()
+        w = self.vnc_host_frame.winfo_width()
+        h = self.vnc_host_frame.winfo_height()
+        ok = embed_window(hwnd, parent_hwnd, w, h)
+        self.vnc_hwnd = hwnd
+        target = self._format_vnc_target(self.vnc_active_target[1]) if self.vnc_active_target else ""
+        if ok:
+            self.root.after(300, lambda: resize_embedded_window(
+                hwnd, self.vnc_host_frame.winfo_width(), self.vnc_host_frame.winfo_height()
+            ))
+            self.vnc_status_lbl.config(text="Terhubung (Embedded View Only): {}".format(target), fg=ACCENT_EMERALD)
+        else:
+            self.vnc_status_lbl.config(text="Gagal menempelkan jendela VNC ke panel.", fg=ACCENT_ROSE)
+        self.root.after(150, self.focus_quick)
+
+    def _vnc_embed_failed(self, session_id):
+        if session_id != self._vnc_session_id:
+            return
+        self.vnc_status_lbl.config(
+            text="Jendela sesi VNC tidak ditemukan (cek host / password).", fg=ACCENT_ROSE
+        )
+
+    def _open_active_vnc_external(self):
+        name, ip = self.vnc_active_target
+        if ip:
+            self.open_ultravnc_external(name, ip)
+
+    def open_ultravnc_external(self, name, ip):
+        """Klik kanan: membuka UltraVNC interaktif (Full Control) di jendela terpisah."""
+        exe_path = self._resolve_vnc_exe()
+        if not exe_path:
+            msg = (
+                "File UltraVNC (vncviewer.exe) tidak ditemukan.\n\n"
+                "Silakan atur lokasi UltraVNC.exe di menu Setting → tab UltraVNC."
+            )
+            self.set_status("[VNC GAGAL] Path UltraVNC belum diatur.")
+            messagebox.showwarning("UltraVNC Tidak Ditemukan", msg)
+            self.open_settings(initial_tab="vnc")
+            return
+
+        target = self._format_vnc_target(ip)
         cmd = [exe_path, "-connect", target]
+        vnc_pass = self.vnc_config.get("password", "")
         if vnc_pass:
             cmd.extend(["-password", vnc_pass])
 
         try:
             subprocess.Popen(cmd, cwd=os.path.dirname(exe_path) or None)
-            self.set_status("[VNC] Membuka UltraVNC ke {} ({})...".format(name, target))
-            self.show_toast_popup(True, "Membuka UltraVNC ke {} ({})".format(name, target), title_override="ULTRAVNC")
+            self.set_status("[VNC] Membuka Full Control UltraVNC ke {} ({})...".format(name, target))
+            self.show_toast_popup(True, "Membuka UltraVNC Full Control ke {}".format(target), title_override="ULTRAVNC")
         except Exception as e:
             err = "Gagal menjalankan UltraVNC: {}".format(e)
             self.set_status("[VNC GAGAL] " + err)
@@ -683,7 +1032,6 @@ class RestartWinApp:
         mode_var = tk.StringVar(value=self.source_mode)
         active_tab = tk.StringVar(value=initial_tab or self.source_mode)
 
-        # HEADER DIALOG
         hdr = tk.Frame(win, bg=BG_ROOT, padx=16, pady=12)
         hdr.pack(side="top", fill="x")
         tk.Label(
@@ -695,28 +1043,24 @@ class RestartWinApp:
             font=("Segoe UI", 8), bg=BG_ROOT, fg=TEXT_SECONDARY, anchor="w"
         ).pack(anchor="w", pady=(2, 0))
 
-        # SEGMENTED TAB BAR (DATABASE | MANUAL | ULTRAVNC)
         tab_bar = tk.Frame(
             win, bg=BG_SURFACE, padx=4, pady=4,
             highlightbackground=BORDER_SUBTLE, highlightthickness=1
         )
         tab_bar.pack(side="top", fill="x", padx=16)
 
-        # FOOTER BUTTONS
         act_bar = tk.Frame(win, bg=BG_ROOT, padx=16, pady=12)
         act_bar.pack(side="bottom", fill="x")
 
         io_bar = tk.Frame(win, bg=BG_ROOT, padx=16)
         io_bar.pack(side="bottom", fill="x", pady=(6, 0))
 
-        # CONTAINER FORM
         container = tk.Frame(
             win, bg=BG_SURFACE, padx=16, pady=14,
             highlightbackground=BORDER_SUBTLE, highlightthickness=1
         )
         container.pack(side="top", fill="both", expand=True, padx=16, pady=(10, 0))
 
-        # --- Helper Styled Input ---
         def make_field(parent, label, default_val="", secret=False, hint=""):
             tk.Label(
                 parent, text=label, bg=BG_SURFACE, fg=TEXT_SECONDARY,
@@ -736,7 +1080,7 @@ class RestartWinApp:
                 ).pack(fill="x", pady=(2, 0))
             return ent
 
-        # --- 1. TAB DATABASE ---
+        # --- TAB DATABASE ---
         db_frame = tk.Frame(container, bg=BG_SURFACE)
         cfg = self.db_config or DB_DEFAULTS
         db_entries = {
@@ -747,7 +1091,7 @@ class RestartWinApp:
             "database": make_field(db_frame, "Nama Database", cfg.get("database", "")),
         }
 
-        # --- 2. TAB MANUAL ---
+        # --- TAB MANUAL ---
         manual_frame = tk.Frame(container, bg=BG_SURFACE)
         temp_manual = [list(r) for r in self.manual_zones]
 
@@ -804,11 +1148,9 @@ class RestartWinApp:
             if not z or not ip_addr:
                 messagebox.showwarning("Input Kosong", "Zona dan IP Target wajib diisi.", parent=win)
                 return
-
             upsert_manual_entry(z, t_val, ip_addr)
             if t_val == "STANDARD":
                 upsert_manual_entry(z, "REOPEN", ip_addr)
-
             ent_zona.delete(0, tk.END)
             refresh_listbox()
 
@@ -831,7 +1173,7 @@ class RestartWinApp:
 
         refresh_listbox()
 
-        # --- 3. TAB ULTRAVNC ---
+        # --- TAB ULTRAVNC ---
         vnc_frame = tk.Frame(container, bg=BG_SURFACE)
         vnc_cur = self.vnc_config or VNC_DEFAULTS
 
@@ -897,7 +1239,7 @@ class RestartWinApp:
             elif not p:
                 auto_p = detect_ultravnc_path()
                 if auto_p:
-                    vnc_path_status.config(text="\u25cf Kosong — akan otomatis memakai: " + auto_p, fg=ACCENT_BLUE)
+                    vnc_path_status.config(text="\u25cf Kosong — otomatis memakai: " + auto_p, fg=ACCENT_BLUE)
                 else:
                     vnc_path_status.config(text="\u26a0 Belum diatur. Klik Browse untuk memilih vncviewer.exe.", fg=ACCENT_AMBER)
             else:
@@ -908,7 +1250,7 @@ class RestartWinApp:
 
         ent_vnc_pass = make_field(
             vnc_frame, "Password UltraVNC", vnc_cur.get("password", ""),
-            secret=True, hint="Akan otomatis dikirim ke UltraVNC saat klik kanan pada zona."
+            secret=True, hint="Otomatis dikirim ke UltraVNC saat embedded View Only maupun klik kanan."
         )
 
         show_pass_var = tk.BooleanVar(value=False)
@@ -925,7 +1267,6 @@ class RestartWinApp:
             hint="Default UltraVNC adalah 5900."
         )
 
-        # --- SWITCH TAB DIALOG ---
         tab_btns = {}
 
         def switch_tab(name):
@@ -967,7 +1308,6 @@ class RestartWinApp:
 
         switch_tab(active_tab.get())
 
-        # --- EXPORT & IMPORT JSON (TERMASUK VNC CONFIG) ---
         def export_settings():
             file_path = filedialog.asksaveasfilename(
                 parent=win,
@@ -984,12 +1324,10 @@ class RestartWinApp:
                     current_db["port"] = int(current_db["port"] or 3306)
                 except ValueError:
                     current_db["port"] = 3306
-
                 try:
                     v_port = int(ent_vnc_port.get().strip() or 5900)
                 except ValueError:
                     v_port = 5900
-
                 payload = {
                     "app": "RestartDPD",
                     "exported_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -1025,7 +1363,6 @@ class RestartWinApp:
                 imp_db = payload.get("db_config")
                 imp_manual = payload.get("manual_zones")
                 imp_vnc = payload.get("vnc_config")
-
                 if isinstance(imp_db, dict):
                     for key, ent in db_entries.items():
                         ent.delete(0, tk.END)
@@ -1046,10 +1383,9 @@ class RestartWinApp:
                     update_vnc_status()
                 if imp_mode in ("db", "manual"):
                     switch_tab(imp_mode)
-
                 messagebox.showinfo(
                     "Import Berhasil",
-                    "Data konfigurasi berhasil dimuat ke form.\nKlik 'SIMPAN & TERAPKAN' untuk mengaktifkan.",
+                    "Data konfigurasi berhasil dimuat.\nKlik 'SIMPAN & TERAPKAN' untuk mengaktifkan.",
                     parent=win
                 )
             except Exception as e:
@@ -1065,22 +1401,18 @@ class RestartWinApp:
             font=("Segoe UI", 8, "bold"), bd=0, pady=6, cursor="hand2", command=import_settings
         ).pack(side="left", fill="x", expand=True, padx=(4, 0))
 
-        # --- SIMPAN & BATAL ---
         def save_all():
-            # Validasi VNC port selalu disimpan terlepas dari tab aktif
             try:
                 v_port = int(ent_vnc_port.get().strip() or 5900)
             except ValueError:
                 messagebox.showerror("Error", "Port UltraVNC harus berupa angka.", parent=win)
                 switch_tab("vnc")
                 return
-
             self.save_vnc_config({
                 "exe_path": ent_vnc_path.get().strip(),
                 "password": ent_vnc_pass.get(),
                 "port": v_port,
             })
-
             if mode_var.get() == "db":
                 new_db = {k: v.get().strip() for k, v in db_entries.items()}
                 if not (new_db["host"] and new_db["user"] and new_db["database"]):
@@ -1142,14 +1474,12 @@ class RestartWinApp:
     def load_zones(self):
         if self.busy:
             return
-
         if self.source_mode == "manual":
             if not self.manual_zones:
                 self._set_conn_state("MANUAL KOSONG", ACCENT_AMBER, ACCENT_AMBER_DARK)
                 self.set_status("Daftar zona manual kosong. Silakan isi di Setting.")
                 self.open_settings(first_time=True)
                 return
-
             self.data = group_and_sort_rows(self.manual_zones)
             self._set_conn_state("MANUAL MODE", ACCENT_BLUE, ACCENT_BLUE_DARK)
             self.set_status("Konfigurasi manual dimuat ({} item).".format(len(self.manual_zones)))
@@ -1183,7 +1513,6 @@ class RestartWinApp:
                 data = {}
                 msg = "Database gagal: {}".format(e)
                 connected = False
-
         self.root.after(0, lambda: self._apply_data(data, msg, connected))
 
     def _apply_data(self, data, msg, connected):
@@ -1212,7 +1541,7 @@ class RestartWinApp:
         self.render()
         self.focus_quick()
 
-    def _compute_best_cols(self, count, width, height, min_w=96, min_h=46):
+    def _compute_best_cols(self, count, width, height, min_w=86, min_h=44):
         if count <= 1:
             return 1
         max_cols_by_width = max(2, width // min_w)
@@ -1231,58 +1560,56 @@ class RestartWinApp:
 
     def _draw_zone_tile(self, x1, y1, x2, y2, tag_prefix, zona_num, ip, accent, accent_dark, display_name, command, compact=False):
         tag = "tile_{}_{}".format(zona_num, id((x1, y1)))
-        pad = 3
+        pad = 2
         bx1, by1, bx2, by2 = x1 + pad, y1 + pad, x2 - pad, y2 - pad
         if bx2 - bx1 < 16 or by2 - by1 < 16:
             return
 
         bg_id = draw_rounded_rect(
-            self.grid_canvas, bx1, by1, bx2, by2, 9,
+            self.grid_canvas, bx1, by1, bx2, by2, 8,
             fill=BG_TILE, outline=BORDER_SUBTLE, width=1, tags=(tag, "clickable")
         )
 
-        bar_w = 4
         draw_rounded_rect(
-            self.grid_canvas, bx1 + 4, by1 + 7, bx1 + 4 + bar_w, by2 - 7, 2,
+            self.grid_canvas, bx1 + 4, by1 + 6, bx1 + 8, by2 - 6, 2,
             fill=accent, outline="", tags=(tag, "clickable")
         )
 
-        cx = bx1 + 15
+        cx = bx1 + 13
         tile_h = by2 - by1
         tile_w = bx2 - bx1
 
         if compact or tile_h < 46:
             self.grid_canvas.create_text(
                 cx, (by1 + by2) / 2, text="{} {}".format(tag_prefix, zona_num),
-                fill=TEXT_PRIMARY, font=("Segoe UI", 9, "bold"),
+                fill=TEXT_PRIMARY, font=("Segoe UI", 8, "bold"),
                 anchor="w", tags=(tag, "clickable")
             )
-            if tile_w >= 135:
+            if tile_w >= 130:
                 self.grid_canvas.create_text(
-                    bx2 - 8, (by1 + by2) / 2, text=ip.split(".")[-1],
-                    fill=TEXT_MUTED, font=("Consolas", 8),
+                    bx2 - 6, (by1 + by2) / 2, text=ip.split(".")[-1],
+                    fill=TEXT_MUTED, font=("Consolas", 7),
                     anchor="e", tags=(tag, "clickable")
                 )
         else:
             self.grid_canvas.create_text(
-                cx, by1 + 12, text=tag_prefix,
+                cx, by1 + 11, text=tag_prefix,
                 fill=accent, font=("Segoe UI", 7, "bold"),
                 anchor="w", tags=(tag, "clickable")
             )
             self.grid_canvas.create_text(
                 cx, (by1 + by2) / 2 + 1, text=str(zona_num),
-                fill=TEXT_PRIMARY, font=("Segoe UI", 13 if tile_h >= 60 else 11, "bold"),
+                fill=TEXT_PRIMARY, font=("Segoe UI", 12 if tile_h >= 60 else 10, "bold"),
                 anchor="w", tags=(tag, "clickable")
             )
             if tile_h >= 54:
                 self.grid_canvas.create_text(
-                    cx, by2 - 11, text=ip,
-                    fill=TEXT_SECONDARY, font=("Consolas", 8),
+                    cx, by2 - 10, text=ip,
+                    fill=TEXT_SECONDARY, font=("Consolas", 7),
                     anchor="w", tags=(tag, "clickable")
                 )
-
             self.grid_canvas.create_oval(
-                bx2 - 14, by1 + 9, bx2 - 8, by1 + 15,
+                bx2 - 12, by1 + 8, bx2 - 6, by1 + 14,
                 fill=accent, outline="", tags=(tag, "clickable")
             )
 
@@ -1300,15 +1627,15 @@ class RestartWinApp:
                 self.grid_canvas.config(cursor="")
             )
         )
-        # KLIK KIRI: Jalankan perintah asli
+        # KLIK KIRI: Buka VNC View Only (embedded) LALU kirim perintah socket
         self.grid_canvas.tag_bind(
             tag, "<Button-1>",
             lambda _e, nm=display_name, target_ip=ip, cmd=command: self.on_card(nm, target_ip, cmd)
         )
-        # KLIK KANAN: Buka UltraVNC ke IP target
+        # KLIK KANAN: Buka UltraVNC Full Control (jendela terpisah)
         self.grid_canvas.tag_bind(
             tag, "<Button-3>",
-            lambda _e, nm=display_name, target_ip=ip: self.open_ultravnc(nm, target_ip)
+            lambda _e, nm=display_name, target_ip=ip: self.open_ultravnc_external(nm, target_ip)
         )
 
     def render(self):
@@ -1318,21 +1645,21 @@ class RestartWinApp:
         items = self.data.get(tipe, [])
         self.count_label.config(text="{} ZONA".format(len(items)))
 
-        cw = max(320, self.grid_canvas.winfo_width())
-        ch = max(220, self.grid_canvas.winfo_height())
+        cw = max(240, self.grid_canvas.winfo_width())
+        ch = max(180, self.grid_canvas.winfo_height())
 
         if not items:
             draw_rounded_rect(
-                self.grid_canvas, 8, 8, cw - 8, ch - 8, 12,
+                self.grid_canvas, 6, 6, cw - 6, ch - 6, 10,
                 fill=BG_SURFACE, outline=BORDER_SUBTLE, width=1
             )
             self.grid_canvas.create_text(
-                cw / 2, ch / 2 - 10, text="DATA ZONA TIDAK DITEMUKAN",
-                fill=TEXT_PRIMARY, font=("Segoe UI", 11, "bold")
+                cw / 2, ch / 2 - 8, text="DATA ZONA TIDAK DITEMUKAN",
+                fill=TEXT_PRIMARY, font=("Segoe UI", 10, "bold")
             )
             self.grid_canvas.create_text(
-                cw / 2, ch / 2 + 12, text="Periksa koneksi database atau buka menu Setting.",
-                fill=TEXT_SECONDARY, font=("Segoe UI", 9)
+                cw / 2, ch / 2 + 12, text="Periksa koneksi database atau Setting.",
+                fill=TEXT_SECONDARY, font=("Segoe UI", 8)
             )
             return
 
@@ -1349,61 +1676,59 @@ class RestartWinApp:
                 gy1 = g_idx * g_h + 2
                 gy2 = (g_idx + 1) * g_h - 2
                 draw_rounded_rect(
-                    self.grid_canvas, 3, gy1, cw - 3, gy2, 10,
+                    self.grid_canvas, 2, gy1, cw - 2, gy2, 8,
                     fill=BG_SURFACE, outline=BORDER_SUBTLE, width=1
                 )
-
                 self.grid_canvas.create_text(
-                    13, gy1 + 13, text="IP TARGET", fill=accent,
+                    10, gy1 + 12, text="IP", fill=accent,
                     font=("Segoe UI", 7, "bold"), anchor="w"
                 )
                 self.grid_canvas.create_text(
-                    cw - 13, gy1 + 13, text=ip, fill=TEXT_PRIMARY,
-                    font=("Consolas", 8, "bold"), anchor="e"
+                    cw - 10, gy1 + 12, text=ip, fill=TEXT_PRIMARY,
+                    font=("Consolas", 7, "bold"), anchor="e"
                 )
 
-                inner_y1 = gy1 + 24
-                inner_y2 = gy2 - 4
-                inner_h = max(28, inner_y2 - inner_y1)
-                inner_w = cw - 12
+                inner_y1 = gy1 + 22
+                inner_y2 = gy2 - 3
+                inner_h = max(24, inner_y2 - inner_y1)
+                inner_w = cw - 10
 
-                cols = self._compute_best_cols(len(zonas), inner_w, inner_h, min_w=76, min_h=30)
+                cols = self._compute_best_cols(len(zonas), inner_w, inner_h, min_w=70, min_h=28)
                 rows = math.ceil(len(zonas) / cols)
                 cell_w = inner_w / cols
                 cell_h = inner_h / rows
 
                 for idx, z in enumerate(zonas):
                     r, c = divmod(idx, cols)
-                    tx1 = 6 + c * cell_w
+                    tx1 = 5 + c * cell_w
                     ty1 = inner_y1 + r * cell_h
-                    tx2 = tx1 + cell_w
-                    ty2 = ty1 + cell_h
                     self._draw_zone_tile(
-                        tx1, ty1, tx2, ty2, "DCP", label_fn(z), ip,
-                        accent, accent_dark, "DCP " + label_fn(z), cmd_fn(z), compact=True
+                        tx1, ty1, tx1 + cell_w, ty1 + cell_h,
+                        "DCP", label_fn(z), ip, accent, accent_dark,
+                        "DCP " + label_fn(z), cmd_fn(z), compact=True
                     )
             return
 
-        cols = self._compute_best_cols(len(items), cw, ch, min_w=104, min_h=48)
+        cols = self._compute_best_cols(len(items), cw, ch, min_w=88, min_h=44)
         rows = math.ceil(len(items) / cols)
         cell_w = cw / cols
         cell_h = ch / rows
-        compact = cell_h < 52 or cell_w < 105
+        compact = cell_h < 50 or cell_w < 100
 
         for idx, (zona, ip) in enumerate(items):
             r, c = divmod(idx, cols)
             x1 = c * cell_w
             y1 = r * cell_h
-            x2 = x1 + cell_w
-            y2 = y1 + cell_h
             z_lbl = label_fn(zona)
             self._draw_zone_tile(
-                x1, y1, x2, y2, tag_prefix, z_lbl, ip,
-                accent, accent_dark, "Zona " + z_lbl, cmd_fn(zona), compact=compact
+                x1, y1, x1 + cell_w, y1 + cell_h,
+                tag_prefix, z_lbl, ip, accent, accent_dark,
+                "Zona " + z_lbl, cmd_fn(zona), compact=compact
             )
 
     # --------------------------------------------------------
-    # EKSEKUSI PERINTAH
+    # EKSEKUSI: BUKA VNC DULU, LALU KIRIM PERINTAH SOCKET
+    # (GAGAL BUKA VNC TIDAK MENGGANGGU PENGIRIMAN PERINTAH)
     # --------------------------------------------------------
 
     def on_card(self, name, ip, command):
@@ -1419,6 +1744,13 @@ class RestartWinApp:
             if not ok:
                 return
 
+        # 1. Buka UltraVNC View Only terlebih dahulu (non-blocking & fault-tolerant)
+        try:
+            self.open_embedded_vnc_viewonly(name, ip)
+        except Exception:
+            pass
+
+        # 2. Langsung kirim perintah ke socket tanpa terpengaruh status VNC
         self.execute(name, ip, command)
 
     def execute(self, name, ip, command):
@@ -1439,7 +1771,6 @@ class RestartWinApp:
                 result = "[GAGAL] {} - {}".format(name, msg)
                 color = ACCENT_ROSE
                 bg_c = ACCENT_ROSE_DARK
-
             self.root.after(0, lambda: self.finish_execute(result, color, bg_c, ok))
 
         threading.Thread(target=work, daemon=True).start()
@@ -1466,7 +1797,7 @@ class RestartWinApp:
         self.set_window_icon(pop)
 
         self.root.update_idletasks()
-        w, h = 330, 110
+        w, h = 320, 108
         x = self.root.winfo_x() + (self.root.winfo_width() // 2) - (w // 2)
         y = self.root.winfo_y() + (self.root.winfo_height() // 2) - (h // 2)
         pop.geometry("{}x{}+{}+{}".format(w, h, x, y))
@@ -1486,7 +1817,7 @@ class RestartWinApp:
 
         tk.Label(
             pop, text=detail, font=("Segoe UI", 8),
-            bg=BG_SURFACE, fg=TEXT_PRIMARY, wraplength=296, justify="left", anchor="w"
+            bg=BG_SURFACE, fg=TEXT_PRIMARY, wraplength=286, justify="left", anchor="w"
         ).pack(fill="x", padx=14, pady=(2, 10))
 
         pop.after(1400 if ok else 3000, lambda: (pop.destroy(), self.focus_quick()))
